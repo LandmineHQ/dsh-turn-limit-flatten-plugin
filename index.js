@@ -35,32 +35,85 @@ const DEFAULTS = {
   tracePath: '',
 }
 
-/** The row's configuration; every field is optional and defaults are safe. */
+/**
+ * The row's configuration.
+ *
+ * Every field is `volatile()`: only live fields are projected into the Plugins
+ * page's settings card, and only live fields can be edited there without
+ * remounting the row. The card in `client.js` writes `providers` through the same
+ * form, so a non-live field would leave the user with nothing to edit.
+ */
 export const Config = z.object({
-  enabled: z.boolean().default(true).description('Fold older turns when a conversation grows past the limit.'),
+  enabled: z
+    .boolean()
+    .default(true)
+    .description('Fold older turns when a conversation grows past the limit.')
+    .volatile(),
   providers: z
     .array(z.string())
     .default([])
     .description(
       'Provider ids the user selects for this capability; `*` selects every provider. Empty keeps the plugin inactive.',
-    ),
+    )
+    .volatile(),
   flattenAtSteps: z
     .number()
     .default(90)
-    .description('First fold threshold; between folds the unfolded tail stays below this value.'),
+    .description('First fold threshold; between folds the unfolded tail stays below this value.')
+    .volatile(),
   keepRecentSteps: z
     .number()
     .default(12)
-    .description('Minimum unfolded tail kept as original assistant/tool messages; clamped below the threshold.'),
+    .description('Minimum unfolded tail kept as original assistant/tool messages; clamped below the threshold.')
+    .volatile(),
   retryOnLimitError: z
     .boolean()
     .default(true)
-    .description('When a turn-limit error arrives anyway, fold and retry the request instead of failing the turn.'),
-  maxTextChars: z.number().default(4000).description('Characters kept per folded text block.'),
-  maxToolChars: z.number().default(1200).description('Characters kept per folded tool result.'),
-  maxFlatChars: z.number().default(400000).description('Total character budget across all archived user-message blocks; 0 is unlimited.'),
-  tracePath: z.string().default('').description('Optional file that receives one JSON line per folded request.'),
+    .description('When a turn-limit error arrives anyway, fold and retry the request instead of failing the turn.')
+    .volatile(),
+  maxTextChars: z.number().default(4000).description('Characters kept per folded text block.').volatile(),
+  maxToolChars: z.number().default(1200).description('Characters kept per folded tool result.').volatile(),
+  maxFlatChars: z
+    .number()
+    .default(400000)
+    .description('Total character budget across all archived user-message blocks; 0 is unlimited.')
+    .volatile(),
+  tracePath: z
+    .string()
+    .default('')
+    .description('Optional file that receives one JSON line per folded request.')
+    .volatile(),
 })
+
+/** Names of the live fields, in read order. */
+const FIELDS = Object.keys(DEFAULTS)
+
+/**
+ * Read one configured value, whether the row resolved to a live field or to a
+ * plain value (a hand-written patch, or a test double).
+ * @param value - the field's current representation.
+ * @param fallback - the value to use when the field is absent.
+ * @returns the configured value.
+ */
+function liveValue(value, fallback) {
+  if (value === undefined || value === null) return fallback
+  if (typeof value.get === 'function') {
+    const current = value.get()
+    return current === undefined || current === null ? fallback : current
+  }
+  return value
+}
+
+/**
+ * Snapshot the row's live config for one request.
+ * @param config - the row's configuration object.
+ * @returns every setting, with defaults for absent fields.
+ */
+function readSettings(config) {
+  const settings = {}
+  for (const field of FIELDS) settings[field] = liveValue(config?.[field], DEFAULTS[field])
+  return settings
+}
 
 /** The `llm` service carries the adapter registry and the stream waterfall. */
 export const inject = ['llm']
@@ -85,7 +138,7 @@ export function apply(ctx, config) {
     (options, next) => {
       if (options === null || typeof options !== 'object') return next()
       if (options[APPLIED] === true) return next()
-      const settings = { ...DEFAULTS, ...(config ?? {}) }
+      const settings = readSettings(config)
       if (!settings.enabled) return next()
       if (!appliesTo(settings, options)) {
         if (!announcedIdle) {
