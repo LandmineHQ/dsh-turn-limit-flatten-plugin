@@ -162,6 +162,8 @@ export function apply(ctx, config) {
         scope.connection.fetch.register({
           path: PROVIDERS_ROUTE,
           methods: ['GET'],
+          // Required by ConnectionFetchRoute even for a body-less GET.
+          requestBody: 'buffered',
           fetch: async () => {
             const providers = ctx.llm.listProviders().map((provider) => ({ id: provider.id, name: provider.name }))
             return Response.json({ providers })

@@ -307,7 +307,7 @@ window.__ModuleLoader__.load({
      * @returns {{ status: string, items: { id: string, name?: string }[] }} the directory state.
      */
     function useProviderDirectory() {
-      const [state, setState] = React.useState({ status: 'loading', items: [] })
+      const [state, setState] = React.useState({ status: 'loading', items: [], detail: undefined })
       React.useEffect(() => {
         let cancelled = false
         const load = async () => {
@@ -320,9 +320,10 @@ window.__ModuleLoader__.load({
                   .filter((entry) => entry && typeof entry.id === 'string' && entry.id.length > 0)
                   .map((entry) => ({ id: entry.id, name: typeof entry.name === 'string' ? entry.name : undefined }))
               : []
-            if (!cancelled) setState({ status: 'ready', items })
-          } catch {
-            if (!cancelled) setState({ status: 'failed', items: [] })
+            if (!cancelled) setState({ status: 'ready', items, detail: undefined })
+          } catch (error) {
+            const detail = error instanceof Error ? error.message : String(error)
+            if (!cancelled) setState({ status: 'failed', items: [], detail })
           }
         }
         load()
@@ -487,7 +488,10 @@ window.__ModuleLoader__.load({
 
       let directoryNote = null
       if (directory.status === 'loading') directoryNote = h('p', { style: hintStyle }, t('loadingProviders'))
-      else if (directory.status === 'failed') directoryNote = h('p', { style: hintStyle }, t('providersFailed'))
+      else if (directory.status === 'failed') {
+        const detail = typeof directory.detail === 'string' && directory.detail !== '' ? ` (${directory.detail})` : ''
+        directoryNote = h('p', { style: hintStyle }, `${t('providersFailed')}${detail}`)
+      }
 
       const pending = desired()
       const nothingSelected = pending.length === 0

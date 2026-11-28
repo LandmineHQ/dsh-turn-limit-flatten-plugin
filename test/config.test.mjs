@@ -52,3 +52,15 @@ test('the live field list matches the documented defaults', () => {
     assert.match(defaults, new RegExp(`${field}:`), `${field} has a documented default`)
   }
 })
+
+test('the provider directory route declares the fields ConnectionFetchRoute requires', () => {
+  const start = source.indexOf('connection.fetch.register({')
+  assert.notEqual(start, -1, 'the plugin registers a fetch route')
+  const route = source.slice(start, source.indexOf('})\n', start) + 3)
+  assert.match(route, /path: PROVIDERS_ROUTE/, 'the route names its path')
+  assert.match(route, /methods: \['GET'\]/, 'the directory is readable with GET')
+  // ConnectionFetchRoute types requestBody as a required 'buffered' | 'streaming'
+  // mode; a registration without it throws and leaves the card with no list.
+  assert.match(route, /requestBody: '(buffered|streaming)'/, 'the route declares its body mode')
+  assert.match(route, /listProviders\(\)/, 'it reports the llm provider routes')
+})
