@@ -33,9 +33,11 @@ The bundle ships `providers: []` on purpose, so installing it changes nothing un
 you name the providers to fold.
 
 **In the app:** open **Plugins** → the bundle's page → the row's configure control.
-The card there lists the provider routes this deployment offers; tick the ones you
-want folded, or tick **Every provider** for `*`, then **Save**. Ids the directory
-does not list yet can be typed in the additional-ids field.
+The card there lists the provider routes this deployment offers. Drag a route into
+**Folded set** (or click **Add**); drag it back or click **Remove** to leave it
+alone; tick **Every provider** for `*`; then **Save**. Ids the directory does not
+list yet can be typed in the additional-ids field. Drag-and-drop is an enhancement —
+every action also has a button.
 
 **In a patch layer:** for example `<DSH_HOME>/profiles/<profile>/cordis.patch.yml`:
 

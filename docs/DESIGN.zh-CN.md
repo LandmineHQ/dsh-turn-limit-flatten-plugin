@@ -85,7 +85,9 @@ Plugins 页不会为第三方 bundle 自动生成配置表单：配置只通过 
 
 - Host 端注册 `GET /api/dsh-turn-limit-flatten/providers`，返回 `ctx.llm.listProviders()` 的 `{id, name}` 列表（`connection` 为可选注入，缺少时界面自动退化为手动输入）。
 - Client 端在 `plugins.row.config`（键 `<包名>#<行 id>`）与 `plugins.bundle.config` 注册卡片；行页由页面 owner 传入 `{state, mutate}`，bundle 页则从 `configForms` 服务按行 id 读取同一份表单。
-- 卡片渲染 provider 复选框、**所有提供方**开关与“额外 provider id”文本框；保存时以一次原子写入 `{ op: 'set', path: ['providers'], value: [...] }` 提交，已配置时提供“恢复默认”以便 `unset` 回落到组合层。
+- 卡片渲染两列：左侧“可用的提供方”（本部署已注册的路由），右侧“折叠集合”。provider 行可拖拽，落入目标列即添加或移除；同时每行都有“添加/移除”按钮，保证键盘与触屏可用——拖拽只是增强。
+- 另有**所有提供方**开关（写入 `*`）与“额外 provider id”文本框，用于尚未注册的路由。
+- 保存时以一次原子写入 `{ op: 'set', path: ['providers'], value: [...] }` 提交，已配置时提供“恢复默认”以便 `unset` 回落到组合层。
 - 未选择任何 provider 时卡片就地提示“插件不会生效”，避免静默失效。
 
 ## 8. 资源与生命周期

@@ -129,10 +129,15 @@ half. This one ships `client.js`:
   `<package name>#<row id>`) and `plugins.bundle.config`. The row page hands the entry's
   `{state, mutate}` in its props; the bundle page supplies none, so the card reads the
   same form from the `configForms` service and follows it live.
-- The card renders a provider checkbox list, an **Every provider** switch, and an
-  "additional provider ids" field. Saving writes one atomic
-  `{ op: 'set', path: ['providers'], value: [...] }`; once configured it offers
-  **Restore defaults** (`unset`) so the composition layer applies again.
+- The card renders two columns: **Available providers** (the routes this deployment
+  registers) and **Folded set**. A provider row is draggable, and dropping it into a
+  column adds or removes it; every row also has an Add/Remove button, so drag-and-drop
+  is an enhancement rather than the only way (keyboard and touch stay usable).
+- An **Every provider** switch writes `*`, and an "additional provider ids" field
+  covers routes the directory does not know yet.
+- Saving writes one atomic `{ op: 'set', path: ['providers'], value: [...] }`; once
+  configured it offers **Restore defaults** (`unset`) so the composition layer applies
+  again.
 - An empty selection shows an inline warning that the plugin stays inactive.
 
 ## 8. Resources and lifecycle
