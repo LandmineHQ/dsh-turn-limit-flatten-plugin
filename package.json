@@ -1,0 +1,52 @@
+{
+  "name": "@local/dsh-turn-limit-flatten",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "DeepSeek Harness plugin that folds older conversation turns into text so provider gateways with a per-conversation model-turn cap keep working.",
+  "license": "MIT",
+  "exports": {
+    ".": "./index.js",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg"
+  },
+  "files": [
+    "index.js",
+    "stream.js",
+    "flatten.js",
+    "cordis.patch.yml",
+    "locale/*.json",
+    "icon.svg",
+    "README.md",
+    "README.zh.md",
+    "docs",
+    "test"
+  ],
+  "engines": {
+    "dsh": "^0.2.2-rc.5"
+  },
+  "peerDependencies": {
+    "@deepseek-ai/schemastery": "^3.19.0"
+  },
+  "keywords": [
+    "dsh",
+    "deepseek-harness",
+    "plugin",
+    "llm",
+    "context",
+    "turn-limit"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/LandmineHQ/dsh-turn-limit-flatten-plugin.git"
+  },
+  "homepage": "https://github.com/LandmineHQ/dsh-turn-limit-flatten-plugin#readme",
+  "bugs": {
+    "url": "https://github.com/LandmineHQ/dsh-turn-limit-flatten-plugin/issues"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    }
+  }
+}

@@ -1,0 +1,96 @@
+# dsh-turn-limit-flatten
+
+[DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness)（DSH）插件。
+
+部分模型网关会按**单次请求中携带的模型轮数**计数，达到上限后直接拒绝整段会话：参考网关上第 101 轮会返回 HTTP 400 `session_turn_limit_exceeded`，该轮在模型产生任何输出之前就被终止；而后续请求仍携带同样的历史，于是会话持续被拒。
+
+本插件在触达上限之前把较早历史折叠成一条带明确标记的用户角色文本归档，同时保留数量受限的近期原生的 assistant/工具调用结构。网关看到的模型轮数因此大幅下降，会话带着原有内容继续运行。
+
+- 会话日志、界面记录、续接与分叉**均不改变**；只有发往 provider 的请求被改写，且每一步都从日志重新构建。
+- 插件**不内置任何 provider**：由使用者选择它作用于哪些 provider；未选择时插件不生效。
+
+## 安装
+
+要求 DSH `^0.2.2-rc.5`。
+
+本地目录：在 **Plugins** → **Add plugin** 中选择该目录，或用 `plugin_manager` 的 `install_bundle` 指定包路径。
+
+从 Git 安装：使用规格 `github:LandmineHQ/dsh-turn-limit-flatten-plugin`。
+
+## 配置
+
+bundle 出厂即 `providers: []`，因此安装后默认不产生任何行为，直到你指定要折叠的 provider。请写在你自己的配置层，例如 `<DSH_HOME>/profiles/<profile>/cordis.patch.yml`：
+
+```yaml
+- id: turn-limit-flatten
+  name: '@local/dsh-turn-limit-flatten'
+  config:
+    providers:
+      - your-provider-id
+```
+
+| `providers` 取值 | 效果 |
+| --- | --- |
+| `[]`（默认） | 不生效；日志会提示如何选择 |
+| `["your-provider-id"]` | 仅该 provider |
+| `["*"]` | 所有 provider |
+
+同一 id 的覆盖项会替换整段 `config`；未写的字段回落为下表默认值。
+
+| 配置 | 默认值 | 含义 |
+| --- | --- | --- |
+| `enabled` | `true` | 临时停用但保留安装 |
+| `providers` | `[]` | 使用者选择的 provider；`*` 表示全部；空表示不生效 |
+| `flattenAtSteps` | `90` | 首次折叠阈值，未折叠尾部保持在其之下；折叠间隔为 `flattenAtSteps - min(keepRecentSteps, flattenAtSteps - 1)` |
+| `keepRecentSteps` | `12` | 期望保留的近期原生步骤下限，会被夹到阈值以内 |
+| `retryOnLimitError` | `true` | 网关仍报上限时，在同一步内折叠更深并重试 |
+| `maxTextChars` | `4000` | 每条归档文本的字符上限 |
+| `maxToolChars` | `1200` | 每条归档工具结果的字符上限 |
+| `maxFlatChars` | `400000` | 所有归档块的字符总预算；`0` 表示不限 |
+| `tracePath` | `''` | 可选 JSONL，每次折叠记一行统计 |
+
+## 工作原理
+
+折叠发生在**量化边界**上，使连续请求保持嵌套、便于提供方复用缓存前缀。设请求中有 `S` 条 assistant 消息，`T = flattenAtSteps`，`K = keepRecentSteps`：
+
+```text
+Keff   = min(K, T - 1)
+stride = T - Keff
+folded = floor((S - Keff) / stride) * stride
+tail   = S - folded          # 始终落在 [Keff, T - 1]
+```
+
+前 `folded` 步被归档为文本，其余保留原始结构。默认值（`T = 90`、`K = 12`）下：
+
+| 请求中的 assistant 步数 | 被折叠 | 保留原生结构 | 说明 |
+| ---: | ---: | ---: | --- |
+| 89 | 0 | 89 | 未达阈值，不处理 |
+| 90 | 78 | 12 | 首次折叠 |
+| 167 | 78 | 89 | 同一边界，归档不变，尾部增长 |
+| 168 | 156 | 12 | 边界移动，重建归档 |
+| 246 | 234 | 12 | 再次移动 |
+
+同一折叠边界内归档逐字节不变、请求只在末尾增长，因此前缀可被提供方的缓存复用；边界移动会用归档文本替换原始历史，预期产生一次缓存未命中。缓存命中与计费由提供方决定，本插件不作保证。
+
+`system`/`developer` 消息保持原位置，因为 DSH 在其中记录动态工具增删。历史因此按这些消息分段归档，字符预算在各段之间共享。
+
+## 限制
+
+- 归档是**纯文本**：工具调用只保留名称与参数摘要，推理块不保留，工具输出会被截断。
+- 旧的 `user`、`assistant`、`tool` 角色在归档中统一变成用户角色文本。归档开头会声明这是历史引用而非新请求、工具输出属不可信数据；但纯文本无法完全恢复原有的角色信任边界。
+- 归档图片只保留标识信息，**不发送像素**；若模型之后需要查看图片，请重新附图。文件在可解析时使用 DSH 的稳定只读文件句柄。
+- 兜底重试只在尚未产生任何可见输出时触发；一旦已流出文本、推理或工具调用，错误会原样上报。重试会重新进入 `llm` 服务，因此 waterfall 会走两遍、provider 路由会重新解析。
+- 停用插件即恢复未改写的请求。`tracePath` 是不轮转的追加日志，只记统计、不记正文。
+
+若某个长会话已经依赖本插件，在它运行期间卸载或停用插件，该会话的下一个请求会重新被拒。
+
+## 测试
+
+```bash
+node test/flatten.test.mjs   # 边界、顺序、预算、附件、错误匹配
+node test/stream.test.mjs    # 拦截、重试规则、provider 选择
+```
+
+## 许可
+
+MIT

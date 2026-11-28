@@ -1,0 +1,146 @@
+/**
+ * Turn-limit flattening for provider gateways that cap the number of model turns
+ * in one conversation.
+ *
+ * Reference behaviour (measured on one such gateway, 2026-11-28): its request of
+ * step 101 was answered with HTTP 400 `session_turn_limit_exceeded` and ended the
+ * turn. Its counter is derived from the request payload — one count per assistant
+ * turn, including turns whose only output was tool calls — so rewriting older
+ * turns into user-role text makes the same conversation acceptable again without
+ * losing its content. The plugin itself knows no provider: the user selects the
+ * providers it may act on.
+ *
+ * This plugin intercepts `llm/stream`, folds all but the most recent turns into a
+ * single user message carrying a text transcript, and streams the flattened
+ * request instead. Because the agent loop rebuilds every request from the session
+ * log, the rewrite is applied per request; the session log, the UI transcript and
+ * resume behaviour stay untouched.
+ */
+import { appendFile } from 'node:fs/promises'
+
+import z from '@deepseek-ai/schemastery'
+
+import { APPLIED, appliesTo, streamWithFlatten } from './stream.js'
+
+/** Defaults for fields a hand-written patch may omit. */
+const DEFAULTS = {
+  enabled: true,
+  providers: [],
+  flattenAtSteps: 90,
+  keepRecentSteps: 12,
+  retryOnLimitError: true,
+  maxTextChars: 4000,
+  maxToolChars: 1200,
+  maxFlatChars: 400000,
+  tracePath: '',
+}
+
+/** The row's configuration; every field is optional and defaults are safe. */
+export const Config = z.object({
+  enabled: z.boolean().default(true).description('Fold older turns when a conversation grows past the limit.'),
+  providers: z
+    .array(z.string())
+    .default([])
+    .description(
+      'Provider ids the user selects for this capability; `*` selects every provider. Empty keeps the plugin inactive.',
+    ),
+  flattenAtSteps: z
+    .number()
+    .default(90)
+    .description('First fold threshold; between folds the unfolded tail stays below this value.'),
+  keepRecentSteps: z
+    .number()
+    .default(12)
+    .description('Minimum unfolded tail kept as original assistant/tool messages; clamped below the threshold.'),
+  retryOnLimitError: z
+    .boolean()
+    .default(true)
+    .description('When a turn-limit error arrives anyway, fold and retry the request instead of failing the turn.'),
+  maxTextChars: z.number().default(4000).description('Characters kept per folded text block.'),
+  maxToolChars: z.number().default(1200).description('Characters kept per folded tool result.'),
+  maxFlatChars: z.number().default(400000).description('Total character budget across all archived user-message blocks; 0 is unlimited.'),
+  tracePath: z.string().default('').description('Optional file that receives one JSON line per folded request.'),
+})
+
+/** The `llm` service carries the adapter registry and the stream waterfall. */
+export const inject = ['llm']
+
+/**
+ * Install the `llm/stream` listener.
+ * @param ctx - the plugin's Host context.
+ * @param config - the row's validated configuration.
+ */
+export function apply(ctx, config) {
+  let announcedIdle = false
+  const host = {
+    logger: ctx.logger,
+    llm: ctx.llm,
+    trace: (settings, options, plan, trigger) => trace(ctx, settings, options, plan, trigger),
+  }
+  ctx.on(
+    'llm/stream',
+    (options, next) => {
+      if (options === null || typeof options !== 'object') return next()
+      if (options[APPLIED] === true) return next()
+      const settings = { ...DEFAULTS, ...(config ?? {}) }
+      if (!settings.enabled) return next()
+      if (!appliesTo(settings, options)) {
+        if (!announcedIdle) {
+          announcedIdle = true
+          const selected = Array.isArray(settings.providers) ? settings.providers.filter((p) => typeof p === 'string' && p.length > 0) : []
+          ctx.logger.info(
+            selected.length === 0
+              ? 'turn-limit-flatten: no provider selected (set `providers` to provider ids, or ["*"] for all); the plugin stays inactive'
+              : `turn-limit-flatten: provider "${options.provider}" is not in the selected list; the plugin stays inactive for it`,
+          )
+        }
+        return next()
+      }
+      return streamWithFlatten(host, settings, options, next)
+    },
+    { global: true },
+  )
+}
+
+/** Count the metrics a gateway may use as "model turns" for one transcript. */
+function measure(messages) {
+  let assistantMessages = 0
+  let toolCalls = 0
+  let toolResults = 0
+  let userMessages = 0
+  let modelSegments = 0
+  let previousWasModel = false
+  for (const message of messages) {
+    const modelSide = message?.role === 'assistant'
+    if (modelSide && previousWasModel === false) modelSegments += 1
+    previousWasModel = modelSide
+    if (modelSide) {
+      assistantMessages += 1
+      for (const block of message.content ?? []) if (block?.type === 'tool-call') toolCalls += 1
+    } else if (message?.role === 'tool') toolResults += 1
+    else if (message?.role === 'user') userMessages += 1
+  }
+  return { assistantMessages, toolCalls, toolResults, userMessages, modelSegments }
+}
+
+/** Append one fold record to the optional trace file. */
+function trace(ctx, settings, options, plan, trigger) {
+  const target = typeof settings.tracePath === 'string' ? settings.tracePath : ''
+  if (target.length === 0) return
+  const record = {
+    at: new Date().toISOString(),
+    provider: options.provider,
+    model: options.model,
+    session: typeof options.sessionId === 'string' ? options.sessionId : undefined,
+    trigger,
+    foldedMessages: plan.foldedMessages,
+    totalSteps: plan.totalSteps,
+    keptSteps: plan.keptSteps,
+    flatChars: plan.flatChars,
+    sent: measure(plan.messages),
+    before: measure(options.messages ?? []),
+  }
+  appendFile(target, `${JSON.stringify(record)}\n`).catch((error) => {
+    ctx.logger.warn(`turn-limit-flatten: cannot write ${target}: ${error.message}`)
+  })
+}

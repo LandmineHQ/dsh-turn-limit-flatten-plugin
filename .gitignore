@@ -1,0 +1,9 @@
+node_modules/
+.pnpm-store/
+*.log
+logs/
+trace*.jsonl
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/

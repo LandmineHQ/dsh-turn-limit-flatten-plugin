@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Turn-limit fallback",
+    "description": "Folds older history into clearly labelled user-text archives before a provider turn cap is reached, while keeping a bounded recent tail in its native assistant/tool structure. The plugin knows no provider: select the providers it may act on (`providers`, or `*` for all); with an empty selection it stays inactive. Stable archive prefixes can enable cache reuse between fold boundaries; cache hits remain provider-dependent. The session log and visible transcript are unchanged. Folded images lose pixel data; files use DSH's stable file handle when available."
+  }
+}

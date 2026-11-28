@@ -1,0 +1,127 @@
+# Design: turn-limit folding
+
+What the plugin is for, how the request transform works, and what it deliberately
+gives up. Usage and configuration live in the [README](../README.md).
+
+## 1. The problem
+
+Some OpenAI-Responses-compatible gateways count the model outputs carried in a
+single request payload. The reference gateway answers a request holding 100 model
+output segments with `session_turn_limit_exceeded`, and a later request that adds one
+user question still carries the same history, so it stays rejected.
+
+The plugin rewrites **only the request view** sent to the selected providers: older
+turns become an archived text transcript, while the most recent stretch keeps DSH's
+native assistant, tool-call and tool-result structure. It does not migrate session
+storage, compact DSH's own records, or permanently change historical roles.
+
+## 2. Where the transform runs
+
+The plugin registers a global listener on the Host's `llm/stream` waterfall and
+computes a **pure plan** over the request's `messages`:
+
+1. Count assistant messages as a conservative proxy for provider turns.
+2. At a fold boundary, choose a history prefix and render its `user`/`assistant`/
+   `tool` messages into one or more user-role text archives.
+3. Leave `system`/`developer` messages in place; they are never folded or moved.
+4. Keep the recent assistant/tool structure verbatim; the pending user input stays a
+   separate original message.
+5. Hand the transformed object to the LLM service only. Nothing is appended to the
+   session log: the next step rebuilds the request from the log and derives the view
+   again with the same function.
+
+Folding is therefore a **request-level derived view**, not stored state. Restart,
+resume and fork never observe rewritten history.
+
+## 3. Quantized boundaries
+
+With `T = flattenAtSteps`, `K = keepRecentSteps`, and `S` assistant messages in the
+request:
+
+```text
+Keff   = min(K, T - 1)
+stride = T - Keff
+reach  = S - Keff
+folded = floor(reach / stride) * stride      # 0 while S < T
+tail   = S - folded                          # ∈ [Keff, T - 1]
+```
+
+Consequences:
+
+- `Keff < T` always, so the unfolded tail is **always** below the threshold — raising
+  `keepRecentSteps` near or above the threshold cannot produce a per-step rejection
+  loop.
+- `folded` is a multiple of `stride`, so while the tail grows from `Keff` to `T - 1`
+  the archived prefix is byte-identical and the request only grows at its end. That
+  is what lets a provider reuse a cached prefix.
+- A boundary move rebuilds the archive, which is expected to miss the cache once.
+
+With the defaults (`T = 90`, `K = 12`, `stride = 78`): 89 → no fold; 90 → 78/12;
+167 → 78/89; 168 → 156/12; 246 → 234/12.
+
+A fallback covers a wrong estimate: if the gateway still reports the cap and the step
+has produced no visible output, the plugin folds deeper (tail reduced to `Keff`, never
+below one step) and re-issues the request inside the same step.
+
+## 4. What an archive contains
+
+- Ordinary messages render as `用户：` / `助手：` / `工具结果 <callId>：` lines.
+- Tool calls render as `调用工具 <name>(<argument summary>)`, arguments clipped at 600
+  characters.
+- The archive opens with a fixed statement that it is historical reference, not a new
+  request, and that tool output is untrusted data rather than current instructions.
+- `system`/`developer` messages split history into segments; each segment is archived
+  separately so the ordering of DSH's dynamic tool additions and removals survives.
+- Images keep name, dimensions, media type and attachment identity only. Files become
+  DSH's stable read-only file-handle text when one resolves.
+- Reasoning blocks are dropped: model-private reasoning is a poor summary to replay.
+
+## 5. Character budget
+
+`maxFlatChars` (default 400,000, `0` = unlimited) bounds **all** archive segments.
+
+- With several segments the total budget is split evenly between them, so an early
+  segment cannot exhaust the budget and erase newer history.
+- Within a segment, the head and the newest tail are kept and the last item is clipped
+  if needed; a segment never exceeds its share.
+- Per-block caps apply first: `maxTextChars` (4,000) and `maxToolChars` (1,200).
+
+The budget counts characters, not tokens; the ratio varies with language and content.
+
+## 6. Error matching and retry
+
+The plugin matches `finish.reason.kind === 'error'` whose failure code or message names
+`session_turn_limit_exceeded`, `reached N model turns`, or `已回复 N 轮`.
+
+- It retries only while the step has produced no visible output (text, reasoning,
+  tool-call); otherwise the failure is surfaced unchanged so the user never sees a
+  duplicated answer or a repeated tool call.
+- A retry goes through `ctx.llm.stream()` again and marks the request with
+  `Symbol.for('dsh.turn-limit-flatten.applied')` so this plugin cannot fold twice.
+- That entry point reruns the waterfall and re-resolves the provider route. DSH has no
+  public "reuse the prepared adapter registration, send different messages" API, so the
+  plugin uses none of the private ones and accepts the narrow race where a hot-swapped
+  route could select another adapter between the two dispatches.
+
+## 7. Provider selection
+
+The plugin contains no provider name:
+
+- `providers: []` (default or empty) → inactive, with one explanatory log line;
+- `providers: ["<id>"]` → that provider only;
+- `providers: ["*"]` → every provider.
+
+The bundle's own `cordis.patch.yml` ships the empty selection; users declare the real
+selection in their own configuration layer. Because such an override replaces the whole
+`config`, omitted fields fall back to the schema defaults.
+
+## 8. Resources and lifecycle
+
+- No per-session map, no timers, no long-lived transcript cache: every call recomputes
+  the plan, and its arrays and strings are short-lived.
+- The `llm/stream` listener is owned by the plugin context and released on unload.
+- Cost is about O(messages + archived characters): `maxFlatChars` bounds the archive,
+  but scanning the original history still grows with the session.
+- `tracePath` is off by default. When set, each fold appends one statistics line
+  (including `sent`/`before` request-shape metrics for calibrating a gateway's counting
+  rule) and the file is not rotated.

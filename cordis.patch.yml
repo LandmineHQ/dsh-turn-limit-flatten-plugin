@@ -1,0 +1,19 @@
+# Host row for the turn-limit flattening plugin.
+#
+# The plugin has no built-in provider knowledge: it stays inactive until `providers`
+# names the endpoints you want folded. Use your own ids, or ["*"] for every provider.
+# This bundle therefore ships an empty selection — pick your provider here or in the
+# profile patch layer instead of editing plugin code.
+- insert:
+    - id: turn-limit-flatten
+      name: '@local/dsh-turn-limit-flatten'
+      config:
+        enabled: true
+        providers: []
+        flattenAtSteps: 90
+        keepRecentSteps: 12
+        retryOnLimitError: true
+        maxTextChars: 4000
+        maxToolChars: 1200
+        maxFlatChars: 400000
+        tracePath: ''
