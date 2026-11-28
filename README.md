@@ -30,8 +30,14 @@ From Git: install the spec `github:LandmineHQ/dsh-turn-limit-flatten-plugin`.
 ## Configure
 
 The bundle ships `providers: []` on purpose, so installing it changes nothing until
-you name the providers to fold. Write the selection in your own layer — for example
-`<DSH_HOME>/profiles/<profile>/cordis.patch.yml`:
+you name the providers to fold.
+
+**In the app:** open **Plugins** → the bundle's page → the row's configure control.
+The card there lists the provider routes this deployment offers; tick the ones you
+want folded, or tick **Every provider** for `*`, then **Save**. Ids the directory
+does not list yet can be typed in the additional-ids field.
+
+**In a patch layer:** for example `<DSH_HOME>/profiles/<profile>/cordis.patch.yml`:
 
 ```yaml
 - id: turn-limit-flatten

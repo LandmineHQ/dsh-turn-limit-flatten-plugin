@@ -115,6 +115,26 @@ The bundle's own `cordis.patch.yml` ships the empty selection; users declare the
 selection in their own configuration layer. Because such an override replaces the whole
 `config`, omitted fields fall back to the schema defaults.
 
+### 7.1 Settings card
+
+The Plugins page never generates a form for a third-party bundle: configuration is
+rendered only through `plugins.row.config` (a row's configure control) or
+`plugins.bundle.config` (the bundle page), so the bundle has to bring its own Client
+half. This one ships `client.js`:
+
+- The Host registers `GET /api/dsh-turn-limit-flatten/providers`, returning
+  `ctx.llm.listProviders()` as `{id, name}` entries. `connection` is an optional
+  injection, so a deployment without it degrades to manual id entry.
+- The Client registers the card in `plugins.row.config` (key
+  `<package name>#<row id>`) and `plugins.bundle.config`. The row page hands the entry's
+  `{state, mutate}` in its props; the bundle page supplies none, so the card reads the
+  same form from the `configForms` service and follows it live.
+- The card renders a provider checkbox list, an **Every provider** switch, and an
+  "additional provider ids" field. Saving writes one atomic
+  `{ op: 'set', path: ['providers'], value: [...] }`; once configured it offers
+  **Restore defaults** (`unset`) so the composition layer applies again.
+- An empty selection shows an inline warning that the plugin stays inactive.
+
 ## 8. Resources and lifecycle
 
 - No per-session map, no timers, no long-lived transcript cache: every call recomputes

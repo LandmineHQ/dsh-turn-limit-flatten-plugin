@@ -19,7 +19,11 @@
 
 ## 配置
 
-bundle 出厂即 `providers: []`，因此安装后默认不产生任何行为，直到你指定要折叠的 provider。请写在你自己的配置层，例如 `<DSH_HOME>/profiles/<profile>/cordis.patch.yml`：
+bundle 出厂即 `providers: []`，因此安装后默认不产生任何行为，直到你指定要折叠的 provider。
+
+**在应用里**：打开 **Plugins** → 该 bundle 的页面 → 行的配置入口。卡片会列出本部署已注册的 provider 路由，勾选需要折叠的项，或勾选**所有提供方**（写入 `*`），然后点 **保存**。列表里暂时没有的 id 可在“额外 provider id”里填写。
+
+**写在配置层**：例如 `<DSH_HOME>/profiles/<profile>/cordis.patch.yml`：
 
 ```yaml
 - id: turn-limit-flatten

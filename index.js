@@ -65,8 +65,11 @@ export const Config = z.object({
 /** The `llm` service carries the adapter registry and the stream waterfall. */
 export const inject = ['llm']
 
+/** Route the settings card reads the selectable provider routes from. */
+const PROVIDERS_ROUTE = '/api/dsh-turn-limit-flatten/providers'
+
 /**
- * Install the `llm/stream` listener.
+ * Install the `llm/stream` listener and the provider directory the settings card reads.
  * @param ctx - the plugin's Host context.
  * @param config - the row's validated configuration.
  */
@@ -100,6 +103,20 @@ export function apply(ctx, config) {
     },
     { global: true },
   )
+  ctx.inject(['connection'], (scope) => {
+    scope.effect(
+      () =>
+        scope.connection.fetch.register({
+          path: PROVIDERS_ROUTE,
+          methods: ['GET'],
+          fetch: async () => {
+            const providers = ctx.llm.listProviders().map((provider) => ({ id: provider.id, name: provider.name }))
+            return Response.json({ providers })
+          },
+        }),
+      'turn-limit-flatten: providers route',
+    )
+  })
 }
 
 /** Count the metrics a gateway may use as "model turns" for one transcript. */

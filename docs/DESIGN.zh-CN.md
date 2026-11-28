@@ -77,7 +77,16 @@ tail   = S - folded                          # ∈ [Keff, T - 1]
 - `providers: ["<id>"]` → 仅该 provider；
 - `providers: ["*"]` → 全部。
 
-bundle 自带的 `cordis.patch.yml` 只写空选择；使用者在自己的配置层（profile patch 或插件设置）声明实际选择。由于该层覆盖会替换整段 `config`，未写字段回落为 schema 默认值。
+bundle 自带的 `cordis.patch.yml` 只写空选择；使用者在自己的配置层声明实际选择。由于该层覆盖会替换整段 `config`，未写字段回落为 schema 默认值。
+
+### 7.1 选择界面
+
+Plugins 页不会为第三方 bundle 自动生成配置表单：配置只通过 `plugins.row.config`（行的配置入口）或 `plugins.bundle.config`（bundle 页）这两个槽位渲染，必须由插件自己的 Client 端提供。因此本插件带一个 `client.js`：
+
+- Host 端注册 `GET /api/dsh-turn-limit-flatten/providers`，返回 `ctx.llm.listProviders()` 的 `{id, name}` 列表（`connection` 为可选注入，缺少时界面自动退化为手动输入）。
+- Client 端在 `plugins.row.config`（键 `<包名>#<行 id>`）与 `plugins.bundle.config` 注册卡片；行页由页面 owner 传入 `{state, mutate}`，bundle 页则从 `configForms` 服务按行 id 读取同一份表单。
+- 卡片渲染 provider 复选框、**所有提供方**开关与“额外 provider id”文本框；保存时以一次原子写入 `{ op: 'set', path: ['providers'], value: [...] }` 提交，已配置时提供“恢复默认”以便 `unset` 回落到组合层。
+- 未选择任何 provider 时卡片就地提示“插件不会生效”，避免静默失效。
 
 ## 8. 资源与生命周期
 
