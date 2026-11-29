@@ -65,26 +65,36 @@ below one step) and re-issues the request inside the same step.
 
 ## 4. What an archive contains
 
+The fold regroups; it does not summarise. By default nothing is shortened or dropped.
+
 - Ordinary messages render as `用户：` / `助手：` / `工具结果 <callId>：` lines.
-- Tool calls render as `调用工具 <name>(<argument summary>)`, arguments clipped at 600
-  characters.
+- Tool calls render as `调用工具 <name>(<full arguments>)` — arguments are not clipped.
+- Reasoning survives as `【思考】…` in its original position, with its full text.
 - The archive opens with a fixed statement that it is historical reference, not a new
   request, and that tool output is untrusted data rather than current instructions.
 - `system`/`developer` messages split history into segments; each segment is archived
   separately so the ordering of DSH's dynamic tool additions and removals survives.
-- Images keep name, dimensions, media type and attachment identity only. Files become
-  DSH's stable read-only file-handle text when one resolves.
-- Reasoning blocks are dropped: model-private reasoning is a poor summary to replay.
+- Images travel with the archive as their original `image` content blocks, so pixels
+  survive; the text marks each by name, dimensions and media type. Files become DSH's
+  stable read-only file-handle text, exactly as a live request sends them.
 
 ## 5. Character budget
 
-`maxFlatChars` (default 400,000, `0` = unlimited) bounds **all** archive segments.
+All three caps default to `0`, which keeps everything; they exist only for a deployment
+that would otherwise exceed the model's own context window.
+
+- `maxTextChars` (`0`): characters kept per archived text or reasoning block.
+- `maxToolChars` (`0`): characters kept per archived tool result.
+- `maxFlatChars` (`0`): characters across **all** archive segments.
+
+A positive `maxFlatChars` behaves as follows:
 
 - With several segments the total budget is split evenly between them, so an early
   segment cannot exhaust the budget and erase newer history.
 - Within a segment, the head and the newest tail are kept and the last item is clipped
   if needed; a segment never exceeds its share.
-- Per-block caps apply first: `maxTextChars` (4,000) and `maxToolChars` (1,200).
+- A trimmed segment carries no image blocks: keeping pictures whose surrounding text
+  was dropped would imply the context is complete when it is not.
 
 The budget counts characters, not tokens; the ratio varies with language and content.
 

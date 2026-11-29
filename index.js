@@ -34,9 +34,9 @@ const DEFAULTS = {
   upstreamRetries: 3,
   upstreamRetryDelayMs: 1000,
   upstreamRetryMaxDelayMs: 8000,
-  maxTextChars: 4000,
-  maxToolChars: 1200,
-  maxFlatChars: 400000,
+  maxTextChars: 0,
+  maxToolChars: 0,
+  maxFlatChars: 0,
   tracePath: '',
 }
 
@@ -98,12 +98,20 @@ export const Config = z.object({
     .default(8000)
     .description('Upper bound for one upstream retry delay.')
     .volatile(),
-  maxTextChars: z.number().default(4000).description('Characters kept per folded text block.').volatile(),
-  maxToolChars: z.number().default(1200).description('Characters kept per folded tool result.').volatile(),
+  maxTextChars: z
+    .number()
+    .default(0)
+    .description('Characters kept per folded text block; 0 keeps every character.')
+    .volatile(),
+  maxToolChars: z
+    .number()
+    .default(0)
+    .description('Characters kept per folded tool result; 0 keeps every character.')
+    .volatile(),
   maxFlatChars: z
     .number()
-    .default(400000)
-    .description('Total character budget across all archived user-message blocks; 0 is unlimited.')
+    .default(0)
+    .description('Total character budget across all archived user-message blocks; 0 keeps everything.')
     .volatile(),
   tracePath: z
     .string()

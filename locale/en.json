@@ -1,7 +1,7 @@
 {
   "meta": {
     "title": "Turn-limit fallback",
-    "description": "Folds older conversation turns into a labelled text archive before a provider's per-conversation turn cap is reached, and retries transient upstream failures. Pick the providers it may act on below; with none selected it stays inactive. Folded history loses its tool-call structure and image pixels, and only the outgoing request is rewritten.",
+    "description": "Regroups older conversation turns into one user message per run before a provider's per-conversation turn cap is reached, keeping every character, image and file handle. Select the providers it may act on below; with none selected it stays inactive. Only the outgoing request is rewritten — the session log is never touched.",
     "detail": "docs/DETAIL.md"
   }
 }

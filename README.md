@@ -69,9 +69,9 @@ the defaults below.
 | `upstreamRetries` | `3` | Extra attempts for one upstream failure; `0` disables them. |
 | `upstreamRetryDelayMs` | `1000` | First backoff delay; later attempts double it. |
 | `upstreamRetryMaxDelayMs` | `8000` | Upper bound for one upstream retry delay. |
-| `maxTextChars` | `4000` | Characters kept per archived text block. |
-| `maxToolChars` | `1200` | Characters kept per archived tool result. |
-| `maxFlatChars` | `400000` | Total character budget across all archive blocks; `0` is unlimited. |
+| `maxTextChars` | `0` | Characters kept per archived text or reasoning block; `0` keeps everything. |
+| `maxToolChars` | `0` | Characters kept per archived tool result; `0` keeps everything. |
+| `maxFlatChars` | `0` | Total character budget across all archive blocks; `0` keeps everything. |
 | `tracePath` | `''` | Optional JSONL file receiving one statistics line per folded request. |
 
 ## How it works
@@ -130,20 +130,32 @@ failed attempt's partial blocks are discarded rather than merged. A request defe
 400 such as an unsupported field) is never retried, and retries stop when the caller
 cancels.
 
+## What the archive keeps
+
+The fold is a regrouping, not a summary, and it shortens nothing by default:
+
+- Every archived message is rendered **in order and in full** — user text, assistant
+  text, `【思考】` reasoning, complete tool-call arguments and complete tool results.
+- Images travel with the archive as their original `image` content blocks, so pixels
+  survive; the surrounding text marks each one by name, size and media type. Files are
+  rendered with DSH's own stable file handle, exactly as a live request would send them.
+- `maxTextChars`, `maxToolChars` and `maxFlatChars` all default to `0` — keep
+  everything. Setting any of them bounds the archive for a deployment that would
+  otherwise exceed the model's context window.
+
 ## Limits
 
-- Archived history is **plain text**: prior tool calls keep only their name and an
-  argument summary, reasoning blocks are dropped, and tool output is truncated.
-- Old `user`, `assistant` and `tool` roles all become user-role text inside the
-  archive. The archive opens by stating that it is historical reference, not a new
-  request, and that tool output is untrusted data — but text cannot fully restore
-  the original role trust boundary.
-- Archived images keep identity metadata only; their pixels are **not** sent. Attach
-  an image again if the model must inspect it later. Files are represented by DSH's
-  stable read-only file handle when one is resolvable.
-- The retry path only fires before any visible output; once text, reasoning or a tool
-  call has streamed, the failure is surfaced unchanged. A retry re-enters the `llm`
-  service, so the waterfall runs twice and the provider route is resolved again.
+- Old `user`, `assistant` and `tool` roles become one user-role message per contiguous
+  run. The archive opens by stating that it is historical reference, not a new request,
+  and that tool output is untrusted data — but text cannot fully restore the original
+  role trust boundary.
+- Because the archive is verbatim, it grows with the session: it holds roughly the
+  whole transcript minus the kept tail. The turn cap is avoided; the model's context
+  window is the remaining bound.
+- The retry path for the turn cap only fires before any visible output; once text,
+  reasoning or a tool call has streamed, the failure is surfaced unchanged. A retry
+  re-enters the `llm` service, so the waterfall runs twice and the provider route is
+  resolved again.
 - Turning the plugin off restores the unmodified request. `tracePath` is an append
   log without rotation and records statistics only, never transcript content.
 

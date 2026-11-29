@@ -3,6 +3,15 @@ import test from 'node:test'
 
 import { countSteps, isTurnLimitFailure, planFlatten } from '../flatten.js'
 
+/** The shipped defaults: nothing is shortened or dropped. */
+const lossless = {
+  flattenAtSteps: 10,
+  keepRecentSteps: 3,
+  maxTextChars: 0,
+  maxToolChars: 0,
+  maxFlatChars: 0,
+}
+
 const config = {
   flattenAtSteps: 10,
   keepRecentSteps: 3,
@@ -46,13 +55,13 @@ test('leaves a short transcript untouched', () => {
 
 test('folds on a quantized boundary and keeps the unfolded tail under the threshold', () => {
   const messages = transcript(12)
-  const plan = planFlatten(config, messages)
+  const plan = planFlatten(lossless, messages)
   assert.notEqual(plan, null)
   assert.equal(plan.totalSteps, 12)
   // stride = flattenAtSteps - keepRecentSteps = 7, reach = 12 - 3 = 9 -> folded 7, tail 5
   assert.equal(plan.foldedSteps, 7)
   assert.equal(plan.keptSteps, 5)
-  assert.ok(plan.keptSteps >= config.keepRecentSteps && plan.keptSteps < config.flattenAtSteps)
+  assert.ok(plan.keptSteps >= lossless.keepRecentSteps && plan.keptSteps < lossless.flattenAtSteps)
   assert.equal(countSteps(plan.messages), 5, 'only the unfolded tail stays as assistant messages')
   assert.deepEqual(plan.messages[0], messages[0], 'the system prompt survives unchanged')
   assert.equal(plan.messages[1].role, 'user', 'the folded history becomes one user message')
@@ -60,8 +69,57 @@ test('folds on a quantized boundary and keeps the unfolded tail under the thresh
   assert.match(plan.messages[1].content[0].text, /first user turn/, 'the oldest user turn is kept in the text')
   assert.match(plan.messages[1].content[0].text, /调用工具 shell\(\{"step":1\}\)/, 'tool calls are rendered')
   assert.match(plan.messages[1].content[0].text, /工具结果 call_1：result 1/, 'tool results are rendered')
-  assert.doesNotMatch(plan.messages[1].content[0].text, /thinking/, 'reasoning blocks are dropped')
   assert.equal(plan.messages.at(-1).content[0].text, 'CURRENT INPUT', 'the current input stays a real user message')
+})
+
+test('keeps every character by default: reasoning, full tool output and full arguments', () => {
+  const long = 'z'.repeat(9000)
+  const messages = [
+    { role: 'system', content: [{ type: 'text', text: 'SYS' }] },
+    { role: 'user', content: [{ type: 'text', text: 'FIRST' }] },
+  ]
+  for (let step = 1; step <= 6; step += 1) {
+    messages.push({
+      role: 'assistant',
+      content: [
+        { type: 'reasoning', text: `reasoning ${step}` },
+        { type: 'text', text: `answer ${step}` },
+        { type: 'tool-call', id: `c${step}`, name: 'shell', arguments: `{"payload":"${'a'.repeat(1500)}"}` },
+      ],
+    })
+    messages.push({ role: 'tool', toolCallId: `c${step}`, content: [{ type: 'text', text: long }] })
+    messages.push({ role: 'user', content: [{ type: 'text', text: `next ${step}` }] })
+  }
+  messages.push({ role: 'user', content: [{ type: 'text', text: 'NOW' }] })
+  const plan = planFlatten({ ...lossless, flattenAtSteps: 5, keepRecentSteps: 2 }, messages)
+  assert.notEqual(plan, null)
+  const text = plan.messages.find((m) => m.role === 'user' && m.content[0].text.startsWith('【较早对话已折叠】')).content[0].text
+  assert.match(text, /【思考】reasoning 1/, 'reasoning survives the fold')
+  assert.match(text, /a{1500}/, 'tool arguments are not shortened')
+  assert.ok(text.includes(long), 'tool output is not shortened')
+  assert.doesNotMatch(text, /已截断/, 'the default fold truncates nothing')
+  assert.doesNotMatch(text, /因总长度预算被省略/, 'the default fold drops nothing')
+})
+
+test('carries historical images as native content blocks', () => {
+  const image = { type: 'image', attachment: { name: 'shot.png', width: 800, height: 600, mediaType: 'image/png', attachmentId: 'attach-shot' } }
+  const messages = [
+    { role: 'system', content: [{ type: 'text', text: 'SYS' }] },
+    { role: 'user', content: [{ type: 'text', text: 'look' }, image] },
+    { role: 'assistant', content: [{ type: 'text', text: 'answer 1' }] },
+    { role: 'assistant', content: [{ type: 'text', text: 'answer 2' }] },
+    { role: 'assistant', content: [{ type: 'text', text: 'answer 3' }] },
+    { role: 'user', content: [{ type: 'text', text: 'NOW' }] },
+  ]
+  const plan = planFlatten({ ...lossless, flattenAtSteps: 3, keepRecentSteps: 1 }, messages)
+  assert.notEqual(plan, null)
+  const archive = plan.messages.find((m) => m.role === 'user' && m.content[0].text.startsWith('【较早对话已折叠】'))
+  assert.match(archive.content[0].text, /历史图片 shot\.png 800x600 image\/png/)
+  assert.deepEqual(
+    archive.content.filter((block) => block.type === 'image'),
+    [image],
+    'the original image block travels with the archive so its pixels survive',
+  )
 })
 
 test('keeps the folded prefix byte-identical until the boundary moves', () => {
@@ -166,7 +224,7 @@ test('shares the total text budget across archives around protected messages', (
   assert.ok(plan.messages.indexOf(archives[1]) > plan.messages.indexOf(messages[3]))
 })
 
-test('renders reusable file handles and explicit image omission metadata', () => {
+test('renders reusable file handles and keeps image metadata with its block', () => {
   const messages = [
     { role: 'system', content: [{ type: 'text', text: 'SYS' }] },
     { role: 'user', content: [{ type: 'file', attachment: { name: 'brief.txt', bytes: 42, attachmentId: 'attach-file' } }] },
@@ -175,15 +233,16 @@ test('renders reusable file handles and explicit image omission metadata', () =>
     { role: 'assistant', content: [{ type: 'text', text: 'answer 2' }] },
     { role: 'user', content: [{ type: 'text', text: 'CURRENT' }] },
   ]
-  const plan = planFlatten({ ...config, flattenAtSteps: 2, keepRecentSteps: 1 }, messages, {
+  const plan = planFlatten({ ...lossless, flattenAtSteps: 2, keepRecentSteps: 1 }, messages, {
     fileRequestText: (ref) => `[stable file handle: ${ref.name}]`,
   })
   assert.notEqual(plan, null)
-  const archive = plan.messages.find((m) => m.role === 'user' && m.content[0].text.startsWith('【较早对话已折叠】')).content[0].text
-  assert.match(archive, /stable file handle: brief\.txt/)
-  assert.match(archive, /diagram\.png 640x480 image\/png/)
-  assert.match(archive, /图像内容未随折叠文本发送/)
-  assert.match(archive, /历史引用而非新的请求/)
+  const archive = plan.messages.find((m) => m.role === 'user' && m.content[0].text.startsWith('【较早对话已折叠】'))
+  assert.match(archive.content[0].text, /stable file handle: brief\.txt/)
+  assert.match(archive.content[0].text, /diagram\.png 640x480 image\/png/)
+  assert.match(archive.content[0].text, /原图随本消息附上/)
+  assert.match(archive.content[0].text, /历史引用|较早对话|不是新的请求/)
+  assert.equal(archive.content.filter((block) => block.type === 'image').length, 1)
 })
 
 
