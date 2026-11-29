@@ -1,19 +1,18 @@
 /**
- * Browser half of the turn-limit folding bundle: the configuration card on the
- * Plugins page.
+ * Browser half of the turn-limit folding bundle: the configuration block on the
+ * bundle's page.
  *
- * The plugin refuses to guess which providers need folding, so the only setting
- * that matters is the provider selection — and a schema-driven form cannot offer
- * that choice, because the Plugins page renders a third-party bundle's
- * configuration only through this slot. The card therefore lists the provider
- * routes the Host reports, lets the user drag a route into the folded set (or
- * click Add), and writes the selection straight into the row's config.
+ * The Plugins page draws the header, the description and the detail document
+ * itself, and renders a third-party bundle's configuration only through a slot.
+ * This bundle has one purpose and one row, so it registers `plugins.bundle.config`
+ * alone, keyed by the package name: the form sits directly on the bundle page and
+ * no per-row configuration page exists to duplicate it. The component therefore
+ * renders no title or introduction — it starts at the provider selection.
  *
- * Two pages show this card and pass their form differently. `plugins.row.config`
- * hands the entry's form in its own props; `plugins.bundle.config` hands none, so
- * the card reads the entry's shared form and follows it live. Both are reduced
- * here to `{ state, write }`: accepted values, the override ledger, writability,
- * and one atomic write per user action. Nothing imports another client package.
+ * The page hands no form to a bundle-config entry, so the values come from the
+ * entry's shared settings form and follow it live. The provider directory comes
+ * from a Host route, which returns 404 while the row is switched off; that state
+ * is reported with a re-read control instead of an empty list.
  */
 window.__ModuleLoader__.load({
   id: '@local/dsh-turn-limit-flatten',
@@ -21,22 +20,20 @@ window.__ModuleLoader__.load({
     const React = require('react')
     const h = React.createElement
 
-    /** Profile entry id of the Host row this page configures. */
+    /** Profile entry id of the Host row this block configures. */
     const ENTRY_ID = 'turn-limit-flatten'
-    /** Package name of the bundle whose pages carry this card. */
+    /** Package name of the bundle whose page carries this block. */
     const PACKAGE_NAME = '@local/dsh-turn-limit-flatten'
-    /** Dictionary namespace owned by this card. */
+    /** Dictionary namespace owned by this block. */
     const NS = 'settings.turnLimitFlatten'
     /** Host route that reports the provider routes this deployment offers. */
     const PROVIDERS_ROUTE = 'api/dsh-turn-limit-flatten/providers'
 
     /** English copy. */
     const en = {
-      title: 'Turn-limit folding',
-      description: 'Fold older turns into text before a provider reaches its model-turn cap.',
       selectionTitle: 'Providers to fold',
       selectionHint:
-        'Drag a provider into the folded set, or use Add. Drag it back or use Remove to leave it untouched. The plugin carries no provider knowledge; only the folded set is rewritten.',
+        'Drag a provider into the folded set, or use Add. Drag it back or use Remove to leave it untouched. Only the folded set is rewritten.',
       availableTitle: 'Available providers',
       availableCount: 'available',
       foldedTitle: 'Folded set',
@@ -48,8 +45,7 @@ window.__ModuleLoader__.load({
       allLabel: 'Every provider',
       allHint: 'Fold any provider that reaches the threshold, including ones added later.',
       extraLabel: 'Additional provider ids',
-      extraHint:
-        'Comma-separated ids for providers this deployment has not registered yet, such as a route you plan to add.',
+      extraHint: 'Comma-separated ids for providers this deployment has not registered yet.',
       extraPlaceholder: 'provider-id, another-provider',
       unknownRoute: 'not registered yet',
       add: 'Add',
@@ -57,13 +53,16 @@ window.__ModuleLoader__.load({
       dragHint: 'Drag into the folded set',
       emptyWarning: 'No provider is selected, so the plugin stays inactive. Fold at least one, or choose every provider.',
       loadingProviders: 'Reading the provider list…',
-      providersFailed: 'The provider list could not be read. You can still type ids below.',
+      providersFailed: 'The provider list could not be read.',
+      rowDisabled:
+        'The plugin row is not running, so its provider list is unavailable. Switch the row on below, then read the list again.',
+      reread: 'Read again',
       overridden: 'configured',
       reset: 'Restore defaults',
       readOnly: 'This deployment stores settings read-only.',
       loading: 'Loading the current settings…',
       unavailable:
-        'This plugin is not loaded, so it cannot be configured right now. Check that its row is switched on and that this dsh version satisfies the range the bundle declares in engines.dsh.',
+        'The settings for this row are not available to the page. Check that the row below is switched on and that this dsh version satisfies engines.dsh.',
       save: 'Save',
       saving: 'Saving…',
       saveFailed: 'The deployment did not accept these values; they were left for you to correct.',
@@ -74,11 +73,9 @@ window.__ModuleLoader__.load({
 
     /** Simplified Chinese copy. */
     const zh = {
-      title: '轮数上限折叠',
-      description: '在提供方触达模型轮数上限之前，把较早轮次折叠为文本。',
       selectionTitle: '需要折叠的提供方',
       selectionHint:
-        '把 provider 拖进折叠集合，或点“添加”；拖回左侧或点“移除”即恢复为不处理。插件不内置任何 provider，只有折叠集合内的请求会被改写。',
+        '把 provider 拖进折叠集合，或点“添加”；拖回左侧或点“移除”即恢复为不处理。只有折叠集合内的请求会被改写。',
       availableTitle: '可用的提供方',
       availableCount: '可用',
       foldedTitle: '折叠集合',
@@ -90,7 +87,7 @@ window.__ModuleLoader__.load({
       allLabel: '所有提供方',
       allHint: '任何达到阈值的提供方都折叠，包括之后新增的。',
       extraLabel: '额外 provider id',
-      extraHint: '用逗号分隔尚未注册的 provider id，例如你计划稍后添加的路由。',
+      extraHint: '用逗号分隔尚未注册的 provider id。',
       extraPlaceholder: 'provider-id, another-provider',
       unknownRoute: '尚未注册',
       add: '添加',
@@ -98,13 +95,14 @@ window.__ModuleLoader__.load({
       dragHint: '拖入折叠集合',
       emptyWarning: '未选择任何 provider，插件不会生效。请至少折叠一个，或选择“所有提供方”。',
       loadingProviders: '正在读取提供方列表…',
-      providersFailed: '无法读取提供方列表，仍可在下方手动填写 id。',
+      providersFailed: '无法读取提供方列表。',
+      rowDisabled: '该插件行未运行，因此拿不到 provider 列表。请在下方启用该行，然后重新读取。',
+      reread: '重新读取',
       overridden: '已配置',
       reset: '恢复默认',
       readOnly: '本部署的设置为只读。',
       loading: '正在读取当前设置…',
-      unavailable:
-        '该插件当前未加载，暂时无法配置：请确认该行已启用，并确认本 dsh 版本满足 bundle 在 engines.dsh 中声明的范围。',
+      unavailable: '该行的设置未向页面开放。请确认下方该行已启用，并确认本 dsh 版本满足 engines.dsh。',
       save: '保存',
       saving: '保存中…',
       saveFailed: '本部署没有接受这些值，已保留供你修改。',
@@ -304,15 +302,22 @@ window.__ModuleLoader__.load({
 
     /**
      * Read the provider routes this deployment offers.
-     * @returns {{ status: string, items: { id: string, name?: string }[] }} the directory state.
+     * @param {number} revision - bump to re-read the directory after the row starts.
+     * @returns {{ status: string, items: { id: string, name?: string }[], detail?: string }} the directory state.
      */
-    function useProviderDirectory() {
+    function useProviderDirectory(revision) {
       const [state, setState] = React.useState({ status: 'loading', items: [], detail: undefined })
       React.useEffect(() => {
         let cancelled = false
+        setState({ status: 'loading', items: [], detail: undefined })
         const load = async () => {
           try {
             const response = await fetch(new URL(PROVIDERS_ROUTE, document.baseURI))
+            // A disabled row takes its route with it; that is a state, not a failure.
+            if (response.status === 404) {
+              if (!cancelled) setState({ status: 'disabled', items: [], detail: '404' })
+              return
+            }
             if (!response.ok) throw new Error(`HTTP ${response.status}`)
             const body = await response.json()
             const items = Array.isArray(body?.providers)
@@ -330,7 +335,7 @@ window.__ModuleLoader__.load({
         return () => {
           cancelled = true
         }
-      }, [])
+      }, [revision])
       return state
     }
 
@@ -376,15 +381,15 @@ window.__ModuleLoader__.load({
 
     /**
      * The provider selection: a draggable directory on the left, the folded set on
-     * the right, an "every provider" switch, and a free-text row for routes the
-     * directory does not know yet.
+     * the right, an "every provider" switch, and a free-text row for unregistered ids.
      * @param {{ t: (key: string) => string, state: Record<string, unknown>, write: (ops: object[]) => Promise<boolean> }} props
      *   - locale reader and the entry's form face.
-     * @returns {unknown} the form.
+     * @returns {unknown} the block.
      */
     function ProviderForm(props) {
       const { t, state, write } = props
-      const directory = useProviderDirectory()
+      const [directoryRevision, setDirectoryRevision] = React.useState(0)
+      const directory = useProviderDirectory(directoryRevision)
       const accepted = idsOf(state.value?.providers)
       const acceptedWildcard = accepted.includes('*')
       const acceptedText = accepted.join('\u0000')
@@ -488,9 +493,29 @@ window.__ModuleLoader__.load({
 
       let directoryNote = null
       if (directory.status === 'loading') directoryNote = h('p', { style: hintStyle }, t('loadingProviders'))
-      else if (directory.status === 'failed') {
+      else if (directory.status === 'disabled') {
+        directoryNote = h(
+          'div',
+          { style: { ...hintStyle, display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' } },
+          h('span', null, t('rowDisabled')),
+          h(
+            'button',
+            { type: 'button', style: smallButtonStyle(false), onClick: () => setDirectoryRevision((value) => value + 1) },
+            t('reread'),
+          ),
+        )
+      } else if (directory.status === 'failed') {
         const detail = typeof directory.detail === 'string' && directory.detail !== '' ? ` (${directory.detail})` : ''
-        directoryNote = h('p', { style: hintStyle }, `${t('providersFailed')}${detail}`)
+        directoryNote = h(
+          'div',
+          { style: { ...hintStyle, display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' } },
+          h('span', null, `${t('providersFailed')}${detail}`),
+          h(
+            'button',
+            { type: 'button', style: smallButtonStyle(false), onClick: () => setDirectoryRevision((value) => value + 1) },
+            t('reread'),
+          ),
+        )
       }
 
       const pending = desired()
@@ -586,7 +611,10 @@ window.__ModuleLoader__.load({
           { style: rowStyle },
           h(
             'label',
-            { htmlFor: 'plugin-config-turn-limit-all', style: { ...labelStyle, display: 'flex', alignItems: 'center', gap: '8px' } },
+            {
+              htmlFor: 'plugin-config-turn-limit-all',
+              style: { ...labelStyle, display: 'flex', alignItems: 'center', gap: '8px' },
+            },
             h('input', {
               id: 'plugin-config-turn-limit-all',
               type: 'checkbox',
@@ -646,28 +674,18 @@ window.__ModuleLoader__.load({
                 t('reset'),
               )
             : null,
-          failed ? h('span', { style: { ...hintStyle, color: 'var(--dsw-alias-state-error-primary)' } }, t('saveFailed')) : null,
+          failed
+            ? h('span', { style: { ...hintStyle, color: 'var(--dsw-alias-state-error-primary)' } }, t('saveFailed'))
+            : null,
           writable ? null : h('span', { style: hintStyle }, t('readOnly')),
         ),
       )
     }
 
     /**
-     * The face of a form the page owner passed in.
-     * @param {{ state: Record<string, unknown>, mutate: Function }} form - the entry's page-owner face.
-     * @returns {{ state: Record<string, unknown>, write: (ops: object[]) => Promise<boolean> }} the card's face.
-     */
-    function ownerFace(form) {
-      return {
-        state: form.state,
-        write: (ops) => form.mutate(ops, form.state.revision),
-      }
-    }
-
-    /**
-     * The face of the entry's shared form, for a page the owner supplies no form to.
-     * @param {{ getSnapshot: Function, subscribe: Function, mutate: Function }} form - the entry's shared form.
-     * @returns {{ state: Record<string, unknown>, write: (ops: object[]) => Promise<boolean> }} the card's face.
+     * Follow the entry's shared settings form.
+     * @param {{ getSnapshot: Function, subscribe: Function, mutate: Function }} form - the entry's form.
+     * @returns {{ state: Record<string, unknown>, write: (ops: object[]) => Promise<boolean> }} the block's face.
      */
     function useServiceFace(form) {
       const subscribe = React.useCallback((listener) => form.subscribe(listener), [form])
@@ -678,62 +696,40 @@ window.__ModuleLoader__.load({
     }
 
     /**
-     * The form over a page owner's face.
-     * @param {{ t: (key: string) => string, form: object }} props - locale reader and the owner's form.
-     * @returns {unknown} the form.
+     * The block the bundle's page renders: no heading and no introduction, because
+     * the page owner draws both from the locale metadata.
+     * @param {{ t: (key: string) => string, form?: object, fallbackForm?: object }} props
+     *   - locale reader and the forms this page carries.
+     * @returns {unknown} the block.
      */
-    function OwnerProviderForm(props) {
-      const face = ownerFace(props.form)
-      return h(ProviderForm, { t: props.t, state: face.state, write: face.write })
-    }
-
-    /**
-     * The form over the entry's shared form.
-     * @param {{ t: (key: string) => string, form: object }} props - locale reader and the entry's shared form.
-     * @returns {unknown} the form.
-     */
-    function ServiceProviderForm(props) {
-      const face = useServiceFace(props.form)
-      return h(ProviderForm, { t: props.t, state: face.state, write: face.write })
-    }
-
-    /**
-     * Render the card's one-liner or its form, as the Plugins page asks.
-     * @param {{ view: 'summary' | 'page', t: (key: string) => string, form?: object, fallbackForm?: object }} props
-     *   - the requested view and the forms this page carries.
-     * @returns {unknown} the one-liner, or the form.
-     */
-    function TurnLimitCard(props) {
+    function BundleConfig(props) {
       const { t } = props
-      if (props.view === 'summary') return t('description')
-      if (props.form !== undefined) return h(OwnerProviderForm, { t, form: props.form })
-      if (props.fallbackForm !== undefined) return h(ServiceProviderForm, { t, form: props.fallbackForm })
-      return h('p', { style: hintStyle }, t('unavailable'))
+      if (props.form !== undefined) {
+        return h(ProviderForm, { t, state: props.form.state, write: (ops) => props.form.mutate(ops, props.form.state.revision) })
+      }
+      if (props.fallbackForm === undefined) return h('p', { style: hintStyle }, t('unavailable'))
+      const face = useServiceFace(props.fallbackForm)
+      return h(ProviderForm, { t, state: face.state, write: face.write })
     }
 
     /** Required services (cordis fiber inject). */
     const inject = ['slots', 'locale', 'configForms']
 
     /**
-     * Mount the card on the bundle's page and on the row's page.
+     * Mount the block on the bundle's page.
      * @param ctx - the browser plugin context.
      */
     function apply(ctx) {
       ctx.effect(() => ctx.locale.register(NS, { en, zh }), 'turn-limit-flatten: dictionaries')
       const sharedForm = ctx.configForms.get(ENTRY_ID)
       const faces = () => ({ fallbackForm: sharedForm })
-      const pages = [
-        ['plugins.bundle.config', PACKAGE_NAME],
-        ['plugins.row.config', `${PACKAGE_NAME}#${ENTRY_ID}`],
-      ]
-      ctx.effect(() => {
-        const disposers = pages.map(([name, key]) =>
-          ctx.slots.inject(name, () => ctx.slots.register({ name, key, locale: NS, inject: faces }, TurnLimitCard)),
-        )
-        return () => {
-          for (const dispose of disposers) dispose()
-        }
-      }, 'turn-limit-flatten: page')
+      ctx.effect(
+        () =>
+          ctx.slots.inject('plugins.bundle.config', () =>
+            ctx.slots.register({ name: 'plugins.bundle.config', key: PACKAGE_NAME, locale: NS, inject: faces }, BundleConfig),
+          ),
+        'turn-limit-flatten: bundle configuration',
+      )
     }
 
     return { NS, apply, inject }

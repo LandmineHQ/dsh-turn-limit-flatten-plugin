@@ -89,14 +89,17 @@ bundle 自带的 `cordis.patch.yml` 只写空选择；使用者在自己的配�
 
 ### 7.1 选择界面
 
-Plugins 页不会为第三方 bundle 自动生成配置表单：配置只通过 `plugins.row.config`（行的配置入口）或 `plugins.bundle.config`（bundle 页）这两个槽位渲染，必须由插件自己的 Client 端提供。因此本插件带一个 `client.js`：
+Plugins 页不会为第三方 bundle 自动生成配置表单，配置只能由插件自己的 Client 端通过槽位渲染。本插件是单一用途、单行 bundle，因此**只注册 `plugins.bundle.config`**，键为包名：表单直接铺在 bundle 页上，不会在组件行上再多出一个"配置"按钮，同一份设置也不会出现两次。
 
-- Host 端注册 `GET /api/dsh-turn-limit-flatten/providers`，返回 `ctx.llm.listProviders()` 的 `{id, name}` 列表（`connection` 为可选注入，缺少时界面自动退化为手动输入）。
-- Client 端在 `plugins.row.config`（键 `<包名>#<行 id>`）与 `plugins.bundle.config` 注册卡片；行页由页面 owner 传入 `{state, mutate}`，bundle 页则从 `configForms` 服务按行 id 读取同一份表单。
-- 卡片渲染两列：左侧“可用的提供方”（本部署已注册的路由），右侧“折叠集合”。provider 行可拖拽，落入目标列即添加或移除；同时每行都有“添加/移除”按钮，保证键盘与触屏可用——拖拽只是增强。
-- 另有**所有提供方**开关（写入 `*`）与“额外 provider id”文本框，用于尚未注册的路由。
-- 保存时以一次原子写入 `{ op: 'set', path: ['providers'], value: [...] }` 提交，已配置时提供“恢复默认”以便 `unset` 回落到组合层。
-- 未选择任何 provider 时卡片就地提示“插件不会生效”，避免静默失效。
+页面结构由宿主负责：图标、标题、开关、`meta.description` 描述段、`meta.detail` 指定的详情文档、组件列表与来源信息都由宿主渲染。因此组件**不画标题、不写导语**，直接从 provider 选择开始。`locale/*.json` 里的 `meta.detail` 指向只有一行图片的文档，避免在 bundle 页展开长 README：
+
+- Host 端注册 `GET /api/dsh-turn-limit-flatten/providers`，返回 `ctx.llm.listProviders()` 的 `{id, name}` 列表。
+- bundle 页不向该槽位传配置表单，组件从 `configForms` 服务按行 id 读取同一份设置并实时跟随；若宿主确实传了 `form`，则优先使用传入的那份。
+- 卡片渲染两列：左侧"可用的提供方"，右侧"折叠集合"。provider 行可拖拽，落入目标列即添加或移除；每行同时有"添加/移除"按钮，拖拽只是增强。
+- 另有**所有提供方**开关（写入 `*`）与"额外 provider id"文本框，用于尚未注册的路由。
+- 保存时以一次原子写入 `{ op: 'set', path: ['providers'], value: [...] }` 提交，已配置时提供"恢复默认"以便 `unset` 回落到组合层。
+- 该行被单独停用时，路由随之消失并返回 404：组件把它当作状态而非故障，提示"组件未运行，请在下方开启后重读"并提供**重新读取**按钮。
+- 未选择任何 provider 时卡片就地提示"插件不会生效"，避免静默失效。
 
 ## 8. 资源与生命周期
 

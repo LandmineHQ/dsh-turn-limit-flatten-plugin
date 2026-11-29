@@ -5,9 +5,13 @@ import test from 'node:test'
 /**
  * The Client half is a module-loader artifact: it registers a lazy factory on
  * `window.__ModuleLoader__` and returns `{ NS, apply, inject }`. This harness loads
- * that artifact with a stub loader and a stub React, runs `apply` against a stub
- * context, then renders the registered card with a minimal recursive renderer so
- * the provider drag-and-drop wiring is checked without a browser.
+ * that artifact with a stub loader and stub React, runs `apply` against a stub
+ * context, then renders the registered block with a minimal recursive renderer.
+ *
+ * The bundle has one purpose and one row, so it must own exactly one
+ * configuration surface: `plugins.bundle.config`, keyed by the package name.
+ * A `plugins.row.config` registration would add a second "configure" control on
+ * the row and show the same settings twice.
  */
 function loadClient() {
   const registrations = []
@@ -95,91 +99,101 @@ function findAll(tree, predicate, found = []) {
   return found
 }
 
-test('the client module declares its services and registers both config pages', async () => {
+/** The single registration a loaded bundle owns. */
+async function booted() {
   const harness = loadClient()
   const plugin = await harness.boot()
-  assert.deepEqual(plugin.inject, ['slots', 'locale', 'configForms'])
-  assert.equal(typeof plugin.apply, 'function')
-
   plugin.apply(harness.makeContext())
-  assert.equal(harness.dictionaries.length, 1, 'one dictionary namespace')
-  const { ns, dictionary } = harness.dictionaries[0]
-  assert.equal(ns, 'settings.turnLimitFlatten')
-  assert.deepEqual(
-    Object.keys(dictionary.en).sort(),
-    Object.keys(dictionary.zh).sort(),
-    'both locales define the same keys',
-  )
+  return { harness, plugin }
+}
 
+test('registers one bundle-level configuration block and no row page', async () => {
+  const { harness, plugin } = await booted()
+  assert.deepEqual(plugin.inject, ['slots', 'locale', 'configForms'])
   const keys = harness.registrations.map((entry) => `${entry.options.name}:${entry.options.key}`)
-  assert.deepEqual(keys, [
-    'plugins.bundle.config:@local/dsh-turn-limit-flatten',
+  assert.deepEqual(keys, ['plugins.bundle.config:@local/dsh-turn-limit-flatten'])
+  assert.notEqual(
+    keys.find((key) => key.startsWith('plugins.row.config:')),
     'plugins.row.config:@local/dsh-turn-limit-flatten#turn-limit-flatten',
-  ])
+    'no row-level configuration page duplicates the bundle block',
+  )
   for (const entry of harness.registrations) {
     assert.equal(entry.options.locale, 'settings.turnLimitFlatten')
-    assert.equal(typeof entry.component, 'function', 'a component is registered')
-    assert.equal(typeof entry.options.inject, 'function', 'the shared form is injected per render')
-    assert.ok(entry.options.inject().fallbackForm !== undefined)
+    assert.equal(typeof entry.component, 'function')
+    assert.ok(entry.options.inject().fallbackForm !== undefined, 'the shared settings form is injected')
   }
 })
 
-test('the row card renders a draggable directory and a drop target for the folded set', async () => {
-  const harness = loadClient()
-  const plugin = await harness.boot()
-  plugin.apply(harness.makeContext())
+test('both locales define the same keys and no page heading copy', async () => {
+  const { harness } = await booted()
+  assert.equal(harness.dictionaries.length, 1)
+  const { ns, dictionary } = harness.dictionaries[0]
+  assert.equal(ns, 'settings.turnLimitFlatten')
+  assert.deepEqual(Object.keys(dictionary.en).sort(), Object.keys(dictionary.zh).sort())
+  for (const key of ['title', 'description']) {
+    assert.equal(dictionary.en[key], undefined, `the block must not own a ${key}; the page draws it`)
+  }
+})
 
-  const rowPage = harness.registrations.find((entry) => entry.options.name === 'plugins.row.config')
+test('the block renders drag-and-drop provider selection without a page title', async () => {
+  const { harness } = await booted()
+  const block = harness.registrations[0]
+  const t = (key) => harness.dictionaries[0].dictionary.en[key] ?? key
   const form = {
-    state: {
-      status: 'ready',
-      value: { providers: ['alpha'] },
-      user: {},
-      revision: 4,
-      writable: true,
-    },
+    state: { status: 'ready', value: { providers: ['alpha'] }, user: {}, revision: 4, writable: true },
     mutate: async () => true,
   }
-  const t = (key) => harness.dictionaries[0].dictionary.en[key] ?? key
-  const tree = render({ type: rowPage.component, props: { view: 'page', form, t }, children: [] })
+  const tree = render({ type: block.component, props: { view: 'page', form, t }, children: [] })
+
+  const headings = findAll(tree, (node) => node.type === 'h1' || node.type === 'h2' || node.type === 'h3')
+  assert.equal(headings.length, 0, 'the page owner draws the heading, not the block')
 
   const zones = findAll(tree, (node) => node.props?.role === 'group')
-  assert.equal(zones.length, 2, 'one zone per column')
+  assert.equal(zones.length, 2, 'one drop zone per column')
   for (const zone of zones) {
-    assert.equal(typeof zone.props.onDrop, 'function', 'each zone accepts a drop')
-    assert.equal(typeof zone.props.onDragOver, 'function', 'each zone accepts a drag over')
+    assert.equal(typeof zone.props.onDrop, 'function')
+    assert.equal(typeof zone.props.onDragOver, 'function')
   }
 
   const rows = findAll(tree, (node) => node.props?.draggable !== undefined)
-  assert.ok(rows.length > 0, 'provider rows are rendered')
-  assert.ok(
-    rows.some((row) => row.props.draggable === true),
-    'at least the selected provider row is draggable',
-  )
-
-  const summary = findAll(tree, (node) =>
-    (node.children ?? []).some((child) => typeof child === 'string' && child.includes('alpha')),
-  )
-  assert.ok(summary.length > 0, 'the active selection is summarised')
+  assert.ok(rows.some((row) => row.props.draggable === true), 'provider rows are draggable')
 
   const buttons = findAll(tree, (node) => node.type === 'button')
-  assert.ok(
-    buttons.some((button) => button.props.disabled === false && button.props.onClick !== undefined),
-    'a save control is present',
-  )
+  assert.ok(buttons.some((button) => button.props.disabled === false), 'a save control is present')
 })
 
 test('an empty selection warns instead of failing silently', async () => {
-  const harness = loadClient()
-  const plugin = await harness.boot()
-  plugin.apply(harness.makeContext())
-  const rowPage = harness.registrations.find((entry) => entry.options.name === 'plugins.row.config')
+  const { harness } = await booted()
+  const block = harness.registrations[0]
   const t = (key) => harness.dictionaries[0].dictionary.en[key] ?? key
   const tree = render({
-    type: rowPage.component,
-    props: { view: 'page', form: { state: { status: 'ready', value: { providers: [] }, user: {}, revision: 1, writable: true }, mutate: async () => true }, t },
+    type: block.component,
+    props: {
+      view: 'page',
+      form: { state: { status: 'ready', value: { providers: [] }, user: {}, revision: 1, writable: true }, mutate: async () => true },
+      t,
+    },
     children: [],
   })
   const warning = findAll(tree, (node) => node.type === 'p' && (node.children ?? []).includes(t('emptyWarning')))
   assert.equal(warning.length, 1, 'the inactive warning is shown')
+})
+
+test('the bundle declares a single-image detail document and no README fallback', async () => {
+  const root = new URL('../', import.meta.url)
+  const read = (path) => readFileSync(new URL(path, root), 'utf8')
+  for (const [locale, doc] of [
+    ['locale/en.json', 'docs/DETAIL.md'],
+    ['locale/zh.json', 'docs/DETAIL.zh.md'],
+  ]) {
+    const meta = JSON.parse(read(locale)).meta
+    assert.equal(meta.detail, doc, `${locale} declares its detail document`)
+    assert.ok(meta.description.split('. ').length <= 4, `${locale} description stays short`)
+    const lines = read(doc).trim().split('\n').filter((line) => line.trim().length > 0)
+    assert.equal(lines.length, 1, `${doc} holds exactly one line`)
+    assert.match(lines[0], /^!\[[^\]]+\]\(preview\.svg\)$/, `${doc} is one image reference`)
+    const svg = read('docs/preview.svg')
+    assert.match(svg, /width="640" height="300"/, 'the preview is 640x300')
+    assert.doesNotMatch(svg, /<text|<script|<foreignObject/, 'the preview is text-free and self-contained')
+  }
 })

@@ -145,29 +145,34 @@ The bundle's own `cordis.patch.yml` ships the empty selection; users declare the
 selection in their own configuration layer. Because such an override replaces the whole
 `config`, omitted fields fall back to the schema defaults.
 
-### 7.1 Settings card
+### 7.1 Settings block
 
-The Plugins page never generates a form for a third-party bundle: configuration is
-rendered only through `plugins.row.config` (a row's configure control) or
-`plugins.bundle.config` (the bundle page), so the bundle has to bring its own Client
-half. This one ships `client.js`:
+The Plugins page never generates a form for a third-party bundle, so a bundle has to
+render its own configuration through a slot. This plugin has one purpose and one row,
+so it registers **`plugins.bundle.config` only**, keyed by the package name: the form
+sits directly on the bundle page, and no per-row "configure" control appears beside it
+to duplicate the same settings.
+
+The page owner draws the header, the switch, the `meta.description` paragraph, the
+`meta.detail` document, the component list and the source section. The component
+therefore renders **no title and no introduction** and starts at the provider
+selection. `meta.detail` names a document holding exactly one image, so the bundle page
+shows a picture instead of expanding the long README:
 
 - The Host registers `GET /api/dsh-turn-limit-flatten/providers`, returning
-  `ctx.llm.listProviders()` as `{id, name}` entries. `connection` is an optional
-  injection, so a deployment without it degrades to manual id entry.
-- The Client registers the card in `plugins.row.config` (key
-  `<package name>#<row id>`) and `plugins.bundle.config`. The row page hands the entry's
-  `{state, mutate}` in its props; the bundle page supplies none, so the card reads the
-  same form from the `configForms` service and follows it live.
-- The card renders two columns: **Available providers** (the routes this deployment
-  registers) and **Folded set**. A provider row is draggable, and dropping it into a
-  column adds or removes it; every row also has an Add/Remove button, so drag-and-drop
-  is an enhancement rather than the only way (keyboard and touch stay usable).
-- An **Every provider** switch writes `*`, and an "additional provider ids" field
-  covers routes the directory does not know yet.
+  `ctx.llm.listProviders()` as `{id, name}` entries.
+- A bundle-config entry receives no form, so the component reads the entry's shared
+  form from the `configForms` service and follows it live; a `form` prop, when the
+  owner does supply one, takes precedence.
+- Two columns: **Available providers** and **Folded set**. Rows are draggable, and
+  dropping one into a column adds or removes it; every row also has an Add/Remove
+  button, so drag-and-drop stays an enhancement.
+- An **Every provider** switch writes `*`; an "additional provider ids" field covers
+  routes the directory does not know yet.
 - Saving writes one atomic `{ op: 'set', path: ['providers'], value: [...] }`; once
-  configured it offers **Restore defaults** (`unset`) so the composition layer applies
-  again.
+  configured, **Restore defaults** (`unset`) returns to the composition layer.
+- Switching the row off takes the route with it (404). The component treats that as a
+  state, not a failure: it says the row is not running and offers **Read again**.
 - An empty selection shows an inline warning that the plugin stays inactive.
 
 ## 8. Resources and lifecycle
