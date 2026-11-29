@@ -34,6 +34,7 @@ const DEFAULTS = {
   upstreamRetries: 3,
   upstreamRetryDelayMs: 1000,
   upstreamRetryMaxDelayMs: 8000,
+  keepReasoning: true,
   maxTextChars: 0,
   maxToolChars: 0,
   maxFlatChars: 0,
@@ -97,6 +98,11 @@ export const Config = z.object({
     .number()
     .default(8000)
     .description('Upper bound for one upstream retry delay.')
+    .volatile(),
+  keepReasoning: z
+    .boolean()
+    .default(true)
+    .description('Keep archived reasoning text inside the fold; turn off to skip reasoning blocks entirely.')
     .volatile(),
   maxTextChars: z
     .number()

@@ -69,7 +69,8 @@ The fold regroups; it does not summarise. By default nothing is shortened or dro
 
 - Ordinary messages render as `用户：` / `助手：` / `工具结果 <callId>：` lines.
 - Tool calls render as `调用工具 <name>(<full arguments>)` — arguments are not clipped.
-- Reasoning survives as `【思考】…` in its original position, with its full text.
+- Reasoning survives as `【思考】…` in its original position, with its full text;
+  `keepReasoning: false` skips those blocks entirely while everything else is regrouped.
 - The archive opens with a fixed statement that it is historical reference, not a new
   request, and that tool output is untrusted data rather than current instructions.
 - `system`/`developer` messages split history into segments; each segment is archived

@@ -7,6 +7,7 @@ import { countSteps, isTurnLimitFailure, planFlatten } from '../flatten.js'
 const lossless = {
   flattenAtSteps: 10,
   keepRecentSteps: 3,
+  keepReasoning: true,
   maxTextChars: 0,
   maxToolChars: 0,
   maxFlatChars: 0,
@@ -99,6 +100,17 @@ test('keeps every character by default: reasoning, full tool output and full arg
   assert.ok(text.includes(long), 'tool output is not shortened')
   assert.doesNotMatch(text, /已截断/, 'the default fold truncates nothing')
   assert.doesNotMatch(text, /因总长度预算被省略/, 'the default fold drops nothing')
+})
+
+test('skips reasoning when the keep-reasoning switch is off', () => {
+  const messages = transcript(6)
+  const kept = planFlatten({ ...lossless, flattenAtSteps: 5, keepRecentSteps: 2 }, messages)
+  assert.match(kept.messages[1].content[0].text, /【思考】thinking 1/, 'the default keeps reasoning')
+  const skipped = planFlatten({ ...lossless, flattenAtSteps: 5, keepRecentSteps: 2, keepReasoning: false }, messages)
+  assert.doesNotMatch(skipped.messages[1].content[0].text, /【思考】/, 'the switch drops reasoning from the archive')
+  assert.doesNotMatch(skipped.messages[1].content[0].text, /thinking/, 'no reasoning text survives')
+  assert.match(skipped.messages[1].content[0].text, /assistant text 1/, 'everything else is still regrouped')
+  assert.match(skipped.messages[1].content[0].text, /工具结果 call_1：result 1/)
 })
 
 test('carries historical images as native content blocks', () => {

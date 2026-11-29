@@ -160,6 +160,14 @@ test('the block renders drag-and-drop provider selection without a page title', 
 
   const buttons = findAll(tree, (node) => node.type === 'button')
   assert.ok(buttons.some((button) => button.props.disabled === false), 'a save control is present')
+
+  const toggles = findAll(tree, (node) => node.type === 'input' && node.props?.type === 'checkbox')
+  const reasoning = toggles.find((node) => node.props.id === 'plugin-config-turn-limit-reasoning')
+  assert.ok(reasoning, 'the reasoning switch is on the page')
+  assert.equal(reasoning.props.checked, true, 'keeping reasoning is the default')
+  assert.equal(typeof reasoning.props.onChange, 'function', 'the switch writes on its own')
+  const all = toggles.find((node) => node.props.id === 'plugin-config-turn-limit-all')
+  assert.ok(all, 'the every-provider switch is still there')
 })
 
 test('an empty selection warns instead of failing silently', async () => {

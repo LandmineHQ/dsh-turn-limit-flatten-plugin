@@ -44,6 +44,9 @@ window.__ModuleLoader__.load({
       dropToRemove: 'Drop here to remove',
       allLabel: 'Every provider',
       allHint: 'Fold any provider that reaches the threshold, including ones added later.',
+      reasoningLabel: 'Keep reasoning in the fold',
+      reasoningHint: 'Archived reasoning text is regrouped verbatim. Turn this off to skip reasoning blocks entirely.',
+      reasoningSaving: 'Saving the reasoning setting…',
       extraLabel: 'Additional provider ids',
       extraHint: 'Comma-separated ids for providers this deployment has not registered yet.',
       extraPlaceholder: 'provider-id, another-provider',
@@ -86,6 +89,9 @@ window.__ModuleLoader__.load({
       dropToRemove: '拖回此处可移除',
       allLabel: '所有提供方',
       allHint: '任何达到阈值的提供方都折叠，包括之后新增的。',
+      reasoningLabel: '打组时保留推理',
+      reasoningHint: '归档会逐字保留推理文本；关闭后打组时直接跳过推理块。',
+      reasoningSaving: '正在保存推理设置…',
       extraLabel: '额外 provider id',
       extraHint: '用逗号分隔尚未注册的 provider id。',
       extraPlaceholder: 'provider-id, another-provider',
@@ -402,6 +408,8 @@ window.__ModuleLoader__.load({
       const [dirty, setDirty] = React.useState(false)
       const [saving, setSaving] = React.useState(false)
       const [failed, setFailed] = React.useState(false)
+      const [reasoningBusy, setReasoningBusy] = React.useState(false)
+      const keepReasoning = state.value?.keepReasoning !== false
 
       React.useEffect(() => {
         if (dirty) return
@@ -628,6 +636,39 @@ window.__ModuleLoader__.load({
             t('allLabel'),
           ),
           h('p', { style: hintStyle }, t('allHint')),
+        ),
+        h(
+          'div',
+          { style: rowStyle },
+          h(
+            'label',
+            {
+              htmlFor: 'plugin-config-turn-limit-reasoning',
+              style: { ...labelStyle, display: 'flex', alignItems: 'center', gap: '8px' },
+            },
+            h('input', {
+              id: 'plugin-config-turn-limit-reasoning',
+              type: 'checkbox',
+              checked: keepReasoning,
+              disabled: busy || reasoningBusy,
+              onChange: () => {
+                const next = !keepReasoning
+                setReasoningBusy(true)
+                void (async () => {
+                  try {
+                    // The switch saves on its own so flipping it never needs a second click.
+                    await write([{ op: 'set', path: ['keepReasoning'], value: next }])
+                  } catch {
+                    setFailed(true)
+                  } finally {
+                    setReasoningBusy(false)
+                  }
+                })()
+              },
+            }),
+            t('reasoningLabel'),
+          ),
+          h('p', { style: hintStyle }, t('reasoningHint')),
         ),
         h(
           'div',

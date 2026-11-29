@@ -115,6 +115,7 @@ function renderMessage(message, config, options, media) {
         break
       }
       case 'reasoning': {
+        if (config.keepReasoning === false) break
         const text = clipText(block.text, textLimit, '思考')
         if (text.length > 0) parts.push(`【思考】${text}`)
         break

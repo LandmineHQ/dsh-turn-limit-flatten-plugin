@@ -45,6 +45,7 @@ bundle 出厂即 `providers: []`，因此安装后默认不产生任何行为，
 | --- | --- | --- |
 | `enabled` | `true` | 临时停用但保留安装 |
 | `providers` | `[]` | 使用者选择的 provider；`*` 表示全部；空表示不生效 |
+| `keepReasoning` | `true` | 打组时保留推理文本；`false` 则跳过推理块 |
 | `flattenAtSteps` | `90` | 首次折叠阈值，未折叠尾部保持在其之下；折叠间隔为 `flattenAtSteps - min(keepRecentSteps, flattenAtSteps - 1)` |
 | `keepRecentSteps` | `12` | 期望保留的近期原生步骤下限，会被夹到阈值以内 |
 | `retryOnLimitError` | `true` | 网关仍报上限时，在同一步内折叠更深并重试 |

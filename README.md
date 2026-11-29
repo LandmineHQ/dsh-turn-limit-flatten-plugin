@@ -62,6 +62,7 @@ the defaults below.
 | --- | --- | --- |
 | `enabled` | `true` | Turn the fold off without uninstalling. |
 | `providers` | `[]` | Provider ids you select; `*` selects all; empty keeps the plugin inactive. |
+| `keepReasoning` | `true` | Keep archived reasoning text in the fold; `false` skips reasoning blocks entirely. |
 | `flattenAtSteps` | `90` | First fold threshold; the unfolded tail stays below it. The fold interval is `flattenAtSteps - min(keepRecentSteps, flattenAtSteps - 1)`. |
 | `keepRecentSteps` | `12` | Desired minimum unfolded tail kept in native structure; clamped below the threshold. |
 | `retryOnLimitError` | `true` | If the gateway reports the cap anyway, fold deeper and retry inside the step. |
