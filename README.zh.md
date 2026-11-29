@@ -48,6 +48,10 @@ bundle 出厂即 `providers: []`，因此安装后默认不产生任何行为，
 | `flattenAtSteps` | `90` | 首次折叠阈值，未折叠尾部保持在其之下；折叠间隔为 `flattenAtSteps - min(keepRecentSteps, flattenAtSteps - 1)` |
 | `keepRecentSteps` | `12` | 期望保留的近期原生步骤下限，会被夹到阈值以内 |
 | `retryOnLimitError` | `true` | 网关仍报上限时，在同一步内折叠更深并重试 |
+| `retryUpstreamErrors` | `true` | 对选中 provider 的一过性上游故障（`PI_AI_ERROR`）自动重试，而不是结束本轮 |
+| `upstreamRetries` | `3` | 单次上游故障的额外尝试次数；`0` 表示不重试 |
+| `upstreamRetryDelayMs` | `1000` | 首次重试的基础退避时间，之后逐次翻倍 |
+| `upstreamRetryMaxDelayMs` | `8000` | 单次重试延迟上限 |
 | `maxTextChars` | `4000` | 每条归档文本的字符上限 |
 | `maxToolChars` | `1200` | 每条归档工具结果的字符上限 |
 | `maxFlatChars` | `400000` | 所有归档块的字符总预算；`0` 表示不限 |
@@ -77,6 +81,15 @@ tail   = S - folded          # 始终落在 [Keff, T - 1]
 同一折叠边界内归档逐字节不变、请求只在末尾增长，因此前缀可被提供方的缓存复用；边界移动会用归档文本替换原始历史，预期产生一次缓存未命中。缓存命中与计费由提供方决定，本插件不作保证。
 
 `system`/`developer` 消息保持原位置，因为 DSH 在其中记录动态工具增删。历史因此按这些消息分段归档，字符预算在各段之间共享。
+
+## 自动吸收的两类失败
+
+以下两种失败原本会直接结束本轮。
+
+- **轮数上限**：网关仍返回 `session_turn_limit_exceeded` 时，在同一步内折叠更深并重发一次。
+- **上游抖动**：DSH 自身只重试 `TRANSPORT`、`SERVER`、`TIMEOUT`、`RATE_LIMIT`、`EMPTY_RESPONSE`；而 pi-ai 的流式失败会以 `PI_AI_ERROR` 形式出现，消息形如 `upstream_error: Upstream request failed`，该错误码会让本轮直接中止。对选中的 provider，插件按指数退避重发同一请求（`upstreamRetries`，默认 3 次），一次抖动不再牺牲整轮。
+
+两种重试都只在**尚无可见输出**时发生：一旦已流出文本、推理或工具调用，错误原样上报，避免同一答案被发送两遍。请求本身有缺陷（例如 400 不支持字段）不会被重试；调用方取消时立即停止等待。
 
 ## 限制
 

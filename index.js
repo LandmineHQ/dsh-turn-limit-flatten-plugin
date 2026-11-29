@@ -29,6 +29,10 @@ const DEFAULTS = {
   flattenAtSteps: 90,
   keepRecentSteps: 12,
   retryOnLimitError: true,
+  retryUpstreamErrors: true,
+  upstreamRetries: 3,
+  upstreamRetryDelayMs: 1000,
+  upstreamRetryMaxDelayMs: 8000,
   maxTextChars: 4000,
   maxToolChars: 1200,
   maxFlatChars: 400000,
@@ -70,6 +74,28 @@ export const Config = z.object({
     .boolean()
     .default(true)
     .description('When a turn-limit error arrives anyway, fold and retry the request instead of failing the turn.')
+    .volatile(),
+  retryUpstreamErrors: z
+    .boolean()
+    .default(true)
+    .description(
+      'Retry a selected provider once the harness reports a transient upstream failure (PI_AI_ERROR), instead of ending the turn.',
+    )
+    .volatile(),
+  upstreamRetries: z
+    .number()
+    .default(3)
+    .description('Extra attempts for a transient upstream failure; 0 disables retrying.')
+    .volatile(),
+  upstreamRetryDelayMs: z
+    .number()
+    .default(1000)
+    .description('First backoff delay before retrying an upstream failure; later attempts double it.')
+    .volatile(),
+  upstreamRetryMaxDelayMs: z
+    .number()
+    .default(8000)
+    .description('Upper bound for one upstream retry delay.')
     .volatile(),
   maxTextChars: z.number().default(4000).description('Characters kept per folded text block.').volatile(),
   maxToolChars: z.number().default(1200).description('Characters kept per folded tool result.').volatile(),

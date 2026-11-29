@@ -65,6 +65,10 @@ the defaults below.
 | `flattenAtSteps` | `90` | First fold threshold; the unfolded tail stays below it. The fold interval is `flattenAtSteps - min(keepRecentSteps, flattenAtSteps - 1)`. |
 | `keepRecentSteps` | `12` | Desired minimum unfolded tail kept in native structure; clamped below the threshold. |
 | `retryOnLimitError` | `true` | If the gateway reports the cap anyway, fold deeper and retry inside the step. |
+| `retryUpstreamErrors` | `true` | Retry a selected provider's transient upstream failure (`PI_AI_ERROR`) instead of ending the turn. |
+| `upstreamRetries` | `3` | Extra attempts for one upstream failure; `0` disables them. |
+| `upstreamRetryDelayMs` | `1000` | First backoff delay; later attempts double it. |
+| `upstreamRetryMaxDelayMs` | `8000` | Upper bound for one upstream retry delay. |
 | `maxTextChars` | `4000` | Characters kept per archived text block. |
 | `maxToolChars` | `1200` | Characters kept per archived tool result. |
 | `maxFlatChars` | `400000` | Total character budget across all archive blocks; `0` is unlimited. |
@@ -103,6 +107,24 @@ plugin.
 `system`/`developer` messages keep their original positions, because DSH records
 dynamic tool additions and removals there. History is therefore archived in
 segments around them, and the character budget is shared across those segments.
+
+## Failures it absorbs
+
+Two failures would otherwise end the turn.
+
+- **Turn cap.** When the gateway still reports `session_turn_limit_exceeded`, the
+  plugin folds deeper and re-issues the request once, inside the same step.
+- **Flaky upstream.** The harness retries `TRANSPORT`, `SERVER`, `TIMEOUT`,
+  `RATE_LIMIT` and `EMPTY_RESPONSE` itself, but a pi-ai stream failure arrives as
+  `PI_AI_ERROR` carrying gateway text such as `upstream_error: Upstream request
+  failed`, and that code aborts the turn. For a selected provider the plugin
+  replays the same request with exponential backoff (`upstreamRetries`, default 3),
+  so one flaky response no longer costs the turn.
+
+Both retries only fire **before any visible output**: once text, reasoning or a tool
+call has streamed, the failure is surfaced unchanged, so an answer is never
+delivered twice. A request defect (a 400 such as an unsupported field) is never
+retried, and retries stop when the caller cancels.
 
 ## Limits
 

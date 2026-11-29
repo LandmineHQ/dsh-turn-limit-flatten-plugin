@@ -48,7 +48,7 @@ test('the request path reads live values instead of the raw config object', () =
 
 test('the live field list matches the documented defaults', () => {
   const defaults = source.slice(source.indexOf('const DEFAULTS = {'), source.indexOf('\n}', source.indexOf('const DEFAULTS = {')))
-  for (const field of ['enabled', 'providers', 'flattenAtSteps', 'keepRecentSteps', 'retryOnLimitError', 'maxTextChars', 'maxToolChars', 'maxFlatChars', 'tracePath']) {
+  for (const field of ['enabled', 'providers', 'flattenAtSteps', 'keepRecentSteps', 'retryOnLimitError', 'retryUpstreamErrors', 'upstreamRetries', 'upstreamRetryDelayMs', 'upstreamRetryMaxDelayMs', 'maxTextChars', 'maxToolChars', 'maxFlatChars', 'tracePath']) {
     assert.match(defaults, new RegExp(`${field}:`), `${field} has a documented default`)
   }
 })

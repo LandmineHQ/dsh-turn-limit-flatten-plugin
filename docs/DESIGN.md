@@ -90,18 +90,34 @@ The budget counts characters, not tokens; the ratio varies with language and con
 
 ## 6. Error matching and retry
 
-The plugin matches `finish.reason.kind === 'error'` whose failure code or message names
-`session_turn_limit_exceeded`, `reached N model turns`, or `已回复 N 轮`.
+Two terminal failures are absorbed, and both only while the step has produced no
+visible output.
 
-- It retries only while the step has produced no visible output (text, reasoning,
-  tool-call); otherwise the failure is surfaced unchanged so the user never sees a
-  duplicated answer or a repeated tool call.
-- A retry goes through `ctx.llm.stream()` again and marks the request with
-  `Symbol.for('dsh.turn-limit-flatten.applied')` so this plugin cannot fold twice.
-- That entry point reruns the waterfall and re-resolves the provider route. DSH has no
-  public "reuse the prepared adapter registration, send different messages" API, so the
-  plugin uses none of the private ones and accepts the narrow race where a hot-swapped
-  route could select another adapter between the two dispatches.
+**Turn cap.** `finish.reason.kind === 'error'` whose failure code or message names
+`session_turn_limit_exceeded`, `reached N model turns`, or `已回复 N 轮`. The plugin
+folds deeper (tail reduced to `Keff`, never below one step) and re-issues the request
+once, inside the same step.
+
+**Flaky upstream.** The harness's own retry policy covers `TRANSPORT`, `SERVER`,
+`TIMEOUT`, `RATE_LIMIT` and `EMPTY_RESPONSE`, but a pi-ai stream failure is classified
+`PI_AI_ERROR` with gateway text such as `upstream_error: Upstream request failed`,
+`502 Bad Gateway` or `Service Unavailable`. That code is outside the retry set, so the
+turn dies. For a selected provider the plugin recognises those messages and replays
+the same request with exponential backoff: `upstreamRetryDelayMs` (1000 ms) first,
+doubling per attempt, capped by `upstreamRetryMaxDelayMs` (8000 ms), with ±15% jitter,
+repeating at most `upstreamRetries` (3) times. The wait observes `options.signal`, so a
+cancelled caller stops immediately and the failure is surfaced unchanged.
+
+A retry requires the code to be empty, `PI_AI_ERROR`, `SERVER` or `TRANSPORT` **and**
+the message to match an upstream marker: a request defect such as
+`INVALID_REQUEST` is never retried even when its text mentions `upstream_error`.
+
+Both retries go through `ctx.llm.stream()` again and mark the request with
+`Symbol.for('dsh.turn-limit-flatten.applied')` so this plugin cannot process it twice.
+That entry point reruns the waterfall and re-resolves the provider route. DSH has no
+public "reuse the prepared adapter registration, send different messages" API, so the
+plugin uses none of the private ones and accepts the narrow race where a hot-swapped
+route could select another adapter between the two dispatches.
 
 ## 7. Provider selection
 

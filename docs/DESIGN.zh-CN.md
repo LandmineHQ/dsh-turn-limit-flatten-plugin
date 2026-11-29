@@ -63,11 +63,15 @@ tail   = S - folded                          # ∈ [Keff, T - 1]
 
 ## 6. 错误识别与重试
 
-插件识别 `finish.reason.kind === 'error'`，且失败码或消息匹配 `session_turn_limit_exceeded`、`reached N model turns`、`已回复 N 轮` 等模式的情况。
+插件识别两类终止性错误，且都只在**尚无可见输出**时重试：
 
-- 仅当本步尚未流出任何可见内容（text / reasoning / tool-call）时才重试；否则原样上报，避免用户看到重复答复或重复工具调用。
-- 重试通过 `ctx.llm.stream()` 重新进入 LLM 服务，并用 `Symbol.for('dsh.turn-limit-flatten.applied')` 标记防止本插件二次折叠。
-- 该入口会重新走一遍 waterfall，也会重新解析 provider 路由；DSH 公开 API 没有“复用已 prepared 的 adapter registration、只替换 messages 再发一次”的入口，因此本插件不使用私有 API，并接受“路由恰在两次 dispatch 间被热替换时可能换 adapter”的残余竞态。
+**一、轮数上限。** `finish.reason.kind === 'error'`，且失败码或消息匹配 `session_turn_limit_exceeded`、`reached N model turns`、`已回复 N 轮` 等模式。处理方式是强制折叠更深（尾部压到 `Keff`，不超过 `S-1`），在同一步内重发，且只重试一次。
+
+**二、上游抖动。** DSH 的重试策略只覆盖 `TRANSPORT`、`SERVER`、`TIMEOUT`、`RATE_LIMIT`、`EMPTY_RESPONSE`；pi-ai 的流式失败会归类为 `PI_AI_ERROR`，消息形如 `upstream_error: Upstream request failed`、`502 Bad Gateway`、`Service Unavailable`，该错误码不在上述集合里，于是本轮直接失败。插件对选中的 provider 识别这类消息并按指数退避重发同一请求：首次 `upstreamRetryDelayMs`（默认 1000 ms），之后逐次翻倍，单次不得超过 `upstreamRetryMaxDelayMs`（默认 8000 ms），并带 ±15% 抖动；额外尝试次数由 `upstreamRetries`（默认 3）限制。等待期间监听 `options.signal`，调用方取消则立刻停止并原样上报。
+
+只在 `code` 为空、`PI_AI_ERROR`、`SERVER`、`TRANSPORT` 且消息命中上游特征时才重试；`INVALID_REQUEST` 这类请求缺陷即使消息里带 `upstream_error` 也不重试。
+
+两处重试都通过 `ctx.llm.stream()` 重新进入 LLM 服务，并用 `Symbol.for('dsh.turn-limit-flatten.applied')` 标记防止本插件二次处理。该入口会重新走一遍 waterfall，也会重新解析 provider 路由；DSH 公开 API 没有“复用已 prepared 的 adapter registration、只替换 messages 再发一次”的入口，因此本插件不使用私有 API，并接受“路由恰在两次 dispatch 间被热替换时可能换 adapter”的残余竞态。
 
 ## 7. Provider 选择
 
