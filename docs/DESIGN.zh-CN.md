@@ -67,11 +67,15 @@ tail   = S - folded                          # ∈ [Keff, T - 1]
 
 **一、轮数上限。** `finish.reason.kind === 'error'`，且失败码或消息匹配 `session_turn_limit_exceeded`、`reached N model turns`、`已回复 N 轮` 等模式。处理方式是强制折叠更深（尾部压到 `Keff`，不超过 `S-1`），在同一步内重发，且只重试一次。
 
-**二、上游抖动。** DSH 的重试策略只覆盖 `TRANSPORT`、`SERVER`、`TIMEOUT`、`RATE_LIMIT`、`EMPTY_RESPONSE`；pi-ai 的流式失败会归类为 `PI_AI_ERROR`，消息形如 `upstream_error: Upstream request failed`、`502 Bad Gateway`、`Service Unavailable`，该错误码不在上述集合里，于是本轮直接失败。插件对选中的 provider 识别这类消息并按指数退避重发同一请求：首次 `upstreamRetryDelayMs`（默认 1000 ms），之后逐次翻倍，单次不得超过 `upstreamRetryMaxDelayMs`（默认 8000 ms），并带 ±15% 抖动；额外尝试次数由 `upstreamRetries`（默认 3）限制。等待期间监听 `options.signal`，调用方取消则立刻停止并原样上报。
+**二、上游抖动。** DSH 的重试策略只覆盖 `TRANSPORT`、`SERVER`、`TIMEOUT`、`RATE_LIMIT`、`EMPTY_RESPONSE`；pi-ai 的流式失败会被归类为 `PI_AI_ERROR`，消息形如 `upstream_error: Upstream request failed`、`upstream_stream_read_error: Upstream response stream was interrupted`，该错误码不在上述集合里，于是本轮直接失败。
 
-只在 `code` 为空、`PI_AI_ERROR`、`SERVER`、`TRANSPORT` 且消息命中上游特征时才重试；`INVALID_REQUEST` 这类请求缺陷即使消息里带 `upstream_error` 也不重试。
+恢复点选在 **`agent/request-error`** 而不是 `llm/stream`。loop 在一次尝试失败后会派发这个瀑布，监听器返回 `{ kind: 'retry' }` 即以**全新 attempt** 重跑该 step——块索引与 assistant 装配都是新的。这一点是必需的：`BlockAssembler` 按 `index` 累积，`block-start` 对已存在的索引是空操作，`block-end` 之后的 delta 会被丢弃，因此若在 `llm/stream` 内部重发，重试产生的答案可能被静默丢弃或被折进上一次的块里。内置的 `dsh-llm-retry` 正是用同一事件做恢复的。
 
-两处重试都通过 `ctx.llm.stream()` 重新进入 LLM 服务，并用 `Symbol.for('dsh.turn-limit-flatten.applied')` 标记防止本插件二次处理。该入口会重新走一遍 waterfall，也会重新解析 provider 路由；DSH 公开 API 没有“复用已 prepared 的 adapter registration、只替换 messages 再发一次”的入口，因此本插件不使用私有 API，并接受“路由恰在两次 dispatch 间被热替换时可能换 adapter”的残余竞态。
+插件对选中的 provider 识别这类失败并返回 `{ kind: 'retry' }`，等待按指数退避：首次 `upstreamRetryDelayMs`（默认 1000 ms），逐次翻倍，单次不超过 `upstreamRetryMaxDelayMs`（默认 8000 ms），带 ±15% 抖动。预算按 `(会话, turn, step)` 记录，`upstreamRetries`（默认 3）用尽后交回 `next()`，由 loop 结束该轮；等待期间监听 `signal`，取消则立即放弃。
+
+识别规则：`PI_AI_ERROR` 默认视为可恢复，除非消息命中 `malformed`、`invalid argument`、`unsupported`、`not supported`、`tool arguments`、`schema` 等确定性缺陷；其他错误码必须同时命中上游特征（`upstream_error`、`stream was interrupted`、`bad gateway`、`service unavailable`、`connection reset`、`socket hang up`、`econnreset`、`premature close` 等）且属于 `''`/`SERVER`/`TRANSPORT`。
+
+两条路径的差别：轮数上限的重发在 `llm/stream` 内部完成（此时必然尚未流出可见内容），通过 `ctx.llm.stream()` 重新进入服务并用 `Symbol.for('dsh.turn-limit-flatten.applied')` 防止二次折叠；上游抖动则交给 loop 的全新 attempt，插件只做判定与退避。两者都会重新解析 provider 路由——DSH 公开 API 没有“复用已 prepared 的 adapter registration、只替换 messages 再发一次”的入口，因此本插件不使用私有 API，并接受“路由恰在两次 dispatch 间被热替换时可能换 adapter”的残余竞态。
 
 ## 7. Provider 选择
 
@@ -97,6 +101,7 @@ Plugins 页不会为第三方 bundle 自动生成配置表单：配置只通过 
 ## 8. 资源与生命周期
 
 - 无 per-session Map、无定时器、无长期正文缓存；每次调用按当前请求重算计划，中间数组与字符串都是短生命周期对象。
-- `llm/stream` 监听注册在插件 Context 上，随插件卸载释放。
+- 上游恢复的预算表按 `(会话, turn, step)` 记录，最多保留 256 项（超限丢弃最早的一项），因此长时间运行也不会无界增长；等待用 `setTimeout`，取消时立即清除。
+- `llm/stream` 与 `agent/request-error` 两个监听都注册在插件 Context 上，随插件卸载释放。
 - 复杂度约为 O(消息数 + 归档字符数)：`maxFlatChars` 约束归档输出，但扫描原始历史仍随会话增长。
 - `tracePath` 默认关闭；开启时每次折叠追加一行统计（含 `sent`/`before` 两组请求规模指标，用于校准网关计数口径），不做轮转。

@@ -20,7 +20,8 @@ import { appendFile } from 'node:fs/promises'
 
 import z from '@deepseek-ai/schemastery'
 
-import { APPLIED, appliesTo, streamWithFlatten } from './stream.js'
+import { APPLIED, streamWithFlatten } from './stream.js'
+import { appliesToProvider, createUpstreamRecovery } from './retry.js'
 
 /** Defaults for fields a hand-written patch may omit. */
 const DEFAULTS = {
@@ -166,7 +167,7 @@ export function apply(ctx, config) {
       if (options[APPLIED] === true) return next()
       const settings = readSettings(config)
       if (!settings.enabled) return next()
-      if (!appliesTo(settings, options)) {
+      if (!appliesToProvider(settings, options.provider)) {
         if (!announcedIdle) {
           announcedIdle = true
           const selected = Array.isArray(settings.providers) ? settings.providers.filter((p) => typeof p === 'string' && p.length > 0) : []
@@ -182,6 +183,14 @@ export function apply(ctx, config) {
     },
     { global: true },
   )
+  // Transient upstream failures are recovered here, not inside the stream: the loop
+  // restarts the step with a fresh attempt, which is the only retry that cannot
+  // collide with the failed attempt's block indices.
+  const recoverUpstream = createUpstreamRecovery({
+    readSettings: () => readSettings(config),
+    logger: ctx.logger,
+  })
+  ctx.on('agent/request-error', (payload, next) => recoverUpstream(payload, next))
   ctx.inject(['connection'], (scope) => {
     scope.effect(
       () =>

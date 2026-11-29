@@ -100,24 +100,38 @@ once, inside the same step.
 
 **Flaky upstream.** The harness's own retry policy covers `TRANSPORT`, `SERVER`,
 `TIMEOUT`, `RATE_LIMIT` and `EMPTY_RESPONSE`, but a pi-ai stream failure is classified
-`PI_AI_ERROR` with gateway text such as `upstream_error: Upstream request failed`,
-`502 Bad Gateway` or `Service Unavailable`. That code is outside the retry set, so the
-turn dies. For a selected provider the plugin recognises those messages and replays
-the same request with exponential backoff: `upstreamRetryDelayMs` (1000 ms) first,
-doubling per attempt, capped by `upstreamRetryMaxDelayMs` (8000 ms), with ±15% jitter,
-repeating at most `upstreamRetries` (3) times. The wait observes `options.signal`, so a
-cancelled caller stops immediately and the failure is surfaced unchanged.
+`PI_AI_ERROR` with gateway text such as `upstream_error: Upstream request failed` or
+`upstream_stream_read_error: Upstream response stream was interrupted`. That code is
+outside the retry set, so the turn dies.
 
-A retry requires the code to be empty, `PI_AI_ERROR`, `SERVER` or `TRANSPORT` **and**
-the message to match an upstream marker: a request defect such as
-`INVALID_REQUEST` is never retried even when its text mentions `upstream_error`.
+Recovery hooks **`agent/request-error`**, not the stream. The loop dispatches that
+waterfall after a failed attempt, and a listener returning `{ kind: 'retry' }` makes it
+re-run the step with a **fresh attempt** — fresh block indices and a fresh assistant
+accumulator. That matters: `BlockAssembler` accumulates by `index`, `block-start` on an
+existing index is a no-op, and deltas after `block-end` are dropped, so replaying inside
+`llm/stream` could silently discard the retried answer or fold it into the failed
+attempt's block. The built-in `dsh-llm-retry` recovers through the same event.
 
-Both retries go through `ctx.llm.stream()` again and mark the request with
-`Symbol.for('dsh.turn-limit-flatten.applied')` so this plugin cannot process it twice.
-That entry point reruns the waterfall and re-resolves the provider route. DSH has no
-public "reuse the prepared adapter registration, send different messages" API, so the
-plugin uses none of the private ones and accepts the narrow race where a hot-swapped
-route could select another adapter between the two dispatches.
+For a selected provider the plugin recognises those failures and returns
+`{ kind: 'retry' }` after an exponential backoff: `upstreamRetryDelayMs` (1000 ms)
+first, doubling, capped by `upstreamRetryMaxDelayMs` (8000 ms), jittered ±15%. The
+budget is tracked per `(session, turn, step)` and bounded by `upstreamRetries` (3);
+once spent, `next()` delegates and the turn fails as before. The wait observes the
+turn's abort signal.
+
+Matching: `PI_AI_ERROR` counts as transient unless the message names a deterministic
+defect (`malformed`, `invalid argument`, `unsupported`, `not supported`, `tool
+arguments`, `schema`); other codes must also carry an upstream marker (`upstream_error`,
+`stream was interrupted`, `bad gateway`, `service unavailable`, `connection reset`,
+`socket hang up`, `econnreset`, `premature close`) and be `''`, `SERVER` or `TRANSPORT`.
+
+Both paths differ in mechanism: the turn cap is re-issued inside `llm/stream` (no
+visible output can exist at that point) with the `dsh.turn-limit-flatten.applied` marker;
+the upstream failure lets the loop start a fresh attempt and only contributes the
+decision and the backoff. Both re-resolve the provider route, because DSH has no public
+"reuse the prepared adapter registration, send different messages" API; the plugin uses
+none of the private ones and accepts the narrow race where a hot-swapped route could
+select another adapter between two dispatches.
 
 ## 7. Provider selection
 

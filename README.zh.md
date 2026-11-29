@@ -87,9 +87,9 @@ tail   = S - folded          # 始终落在 [Keff, T - 1]
 以下两种失败原本会直接结束本轮。
 
 - **轮数上限**：网关仍返回 `session_turn_limit_exceeded` 时，在同一步内折叠更深并重发一次。
-- **上游抖动**：DSH 自身只重试 `TRANSPORT`、`SERVER`、`TIMEOUT`、`RATE_LIMIT`、`EMPTY_RESPONSE`；而 pi-ai 的流式失败会以 `PI_AI_ERROR` 形式出现，消息形如 `upstream_error: Upstream request failed`，该错误码会让本轮直接中止。对选中的 provider，插件按指数退避重发同一请求（`upstreamRetries`，默认 3 次），一次抖动不再牺牲整轮。
+- **上游抖动**：DSH 自身只重试 `TRANSPORT`、`SERVER`、`TIMEOUT`、`RATE_LIMIT`、`EMPTY_RESPONSE`；而 pi-ai 的流式失败会以 `PI_AI_ERROR` 形式出现，消息形如 `upstream_error: Upstream request failed` 或 `upstream_stream_read_error: Upstream response stream was interrupted`，该错误码会让本轮直接中止。对选中的 provider，插件在 loop 的 `agent/request-error` 瀑布上返回 `{ kind: 'retry' }`，由 loop 以**全新 attempt** 重跑该 step，等待按指数退避（`upstreamRetries`，默认 3 次）。必须用全新 attempt：若在流内部重发，会复用失败尝试已关闭的块索引。
 
-两种重试都只在**尚无可见输出**时发生：一旦已流出文本、推理或工具调用，错误原样上报，避免同一答案被发送两遍。请求本身有缺陷（例如 400 不支持字段）不会被重试；调用方取消时立即停止等待。
+两条路径都不会重复输出：轮数上限只在尚未流出任何内容时触发；上游抖动则整轮重启，失败尝试的半成品块被丢弃而非合并。请求本身有缺陷（例如 400 不支持字段）不会被重试；调用方取消时立即停止等待。
 
 ## 限制
 

@@ -117,14 +117,18 @@ Two failures would otherwise end the turn.
 - **Flaky upstream.** The harness retries `TRANSPORT`, `SERVER`, `TIMEOUT`,
   `RATE_LIMIT` and `EMPTY_RESPONSE` itself, but a pi-ai stream failure arrives as
   `PI_AI_ERROR` carrying gateway text such as `upstream_error: Upstream request
-  failed`, and that code aborts the turn. For a selected provider the plugin
-  replays the same request with exponential backoff (`upstreamRetries`, default 3),
-  so one flaky response no longer costs the turn.
+  failed` or `upstream_stream_read_error: Upstream response stream was interrupted`,
+  and that code aborts the turn. For a selected provider the plugin answers the
+  loop's `agent/request-error` waterfall with `{ kind: 'retry' }`, so the loop
+  re-runs the step with a **fresh attempt** after an exponential backoff
+  (`upstreamRetries`, default 3). A fresh attempt is what keeps this safe: replaying
+  inside the stream would reuse block indices the failed attempt already closed.
 
-Both retries only fire **before any visible output**: once text, reasoning or a tool
-call has streamed, the failure is surfaced unchanged, so an answer is never
-delivered twice. A request defect (a 400 such as an unsupported field) is never
-retried, and retries stop when the caller cancels.
+Both retries happen without duplicating output: the turn-cap path only fires before
+anything was streamed, and the upstream path restarts the whole attempt, so the
+failed attempt's partial blocks are discarded rather than merged. A request defect (a
+400 such as an unsupported field) is never retried, and retries stop when the caller
+cancels.
 
 ## Limits
 

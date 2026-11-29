@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 
-import { APPLIED, appliesTo, isUpstreamFailure, streamWithFlatten } from '../stream.js'
+import { APPLIED, streamWithFlatten } from '../stream.js'
 
 const settings = {
   enabled: true,
@@ -18,9 +18,6 @@ const settings = {
   maxFlatChars: 120000,
   tracePath: '',
 }
-
-/** A terminal upstream failure as the harness reports a pi-ai stream error. */
-const upstreamFailure = { code: 'PI_AI_ERROR', message: 'upstream_error: Upstream request failed' }
 
 /** Collect an async iterable into an array. */
 async function drain(iterable) {
@@ -44,7 +41,7 @@ function request(steps, provider = 'example-provider') {
     messages.push({ role: 'tool', toolCallId: `c${step}`, content: [{ type: 'text', text: `out ${step}` }] })
     messages.push({ role: 'user', content: [{ type: 'text', text: `next ${step}` }] })
   }
-  return { provider, model: 'gpt-6.1-sol', sessionId: 'session-test', messages }
+  return { provider, model: 'example-model', sessionId: 'session-test', messages }
 }
 
 /** A fake host: records folded calls and serves a scripted stream. */
@@ -122,7 +119,9 @@ test('retries inside the step when the gateway reports its turn limit', async ()
     { type: 'usage', usage: { inputTokens: 0, outputTokens: 0 } },
     { type: 'finish', reason: { kind: 'error', failure } },
   ]
-  const chunks = await drain(streamWithFlatten(fake, { ...settings, flattenAtSteps: 1000 }, request(3), passThrough(scripted)))
+  const chunks = await drain(
+    streamWithFlatten(fake, { ...settings, flattenAtSteps: 1000 }, request(3), passThrough(scripted)),
+  )
   assert.equal(fake.calls.length, 1, 'the folded request is dispatched')
   assert.equal(fake.calls[0][APPLIED], true)
   assert.equal(chunks.at(-1).reason.kind, 'stop', 'the caller sees the recovered stream, not the failure')
@@ -155,91 +154,20 @@ test('does not retry once visible content was delivered', async () => {
   assert.equal(chunks.at(-1).reason.kind, 'error')
 })
 
-test('requires an explicit provider selection', () => {
-  assert.equal(appliesTo({ providers: [] }, { provider: 'example-provider' }), false, 'no selection keeps the plugin inactive')
-  assert.equal(appliesTo({ providers: ['example-provider'] }, { provider: 'example-provider' }), true)
-  assert.equal(appliesTo({ providers: ['example-provider'] }, { provider: 'other' }), false)
-  assert.equal(appliesTo({ providers: ['*'] }, { provider: 'other' }), true, 'the wildcard selects every provider')
-  assert.equal(appliesTo({ providers: ['', ''] }, { provider: 'other' }), false, 'blank entries are not a selection')
-  assert.equal(appliesTo({}, { provider: 'other' }), false, 'a missing field is not a selection')
-})
-
-test('recognises the upstream error the harness leaves unretried', () => {
-  assert.equal(isUpstreamFailure(upstreamFailure), true, 'PI_AI_ERROR + upstream text is ours to retry')
-  assert.equal(isUpstreamFailure({ code: '', message: '502 Bad Gateway' }), true)
-  assert.equal(isUpstreamFailure({ code: 'PI_AI_ERROR', message: 'malformed response: expected JSON' }), false)
-  assert.equal(isUpstreamFailure({ code: 'INVALID_REQUEST', message: 'bad request: unknown field' }), false)
-  assert.equal(isUpstreamFailure(undefined), false)
-})
-
-test('retries a transient upstream failure and delivers the recovered turn', async () => {
-  const fake = host([{ type: 'text-delta', index: 0, text: 'recovered' }, { type: 'finish', reason: { kind: 'stop' } }])
+test('leaves an upstream failure to the loop instead of replaying inside the attempt', async () => {
+  // A replay here would reuse the failed attempt's block indices; the assembler
+  // ignores deltas for a closed index, so the answer could vanish. The loop's
+  // agent/request-error waterfall restarts the step with a fresh attempt instead.
+  const fake = host()
+  const failure = { code: 'PI_AI_ERROR', message: 'upstream_error: Upstream request failed' }
   const scripted = [
-    { type: 'usage', usage: { inputTokens: 1, outputTokens: 0 } },
-    { type: 'finish', reason: { kind: 'error', failure: upstreamFailure } },
+    { type: 'block-start', index: 0, blockType: 'reasoning' },
+    { type: 'usage', usage: { inputTokens: 0, outputTokens: 0 } },
+    { type: 'finish', reason: { kind: 'error', failure } },
   ]
   const chunks = await drain(
     streamWithFlatten(fake, { ...settings, flattenAtSteps: 1000 }, request(2), passThrough(scripted)),
   )
-  assert.equal(fake.calls.length, 1, 'the request is re-issued once')
-  assert.equal(fake.calls[0][APPLIED], true, 'the retry is marked so this plugin skips it')
-  assert.equal(chunks.at(-1).reason.kind, 'stop', 'the caller sees the recovered turn')
-  assert.ok(chunks.some((chunk) => chunk.type === 'text-delta' && chunk.text === 'recovered'))
-})
-
-test('gives up after the configured upstream attempts and surfaces the last error', async () => {
-  const fake = host([
-    { type: 'finish', reason: { kind: 'error', failure: { code: 'PI_AI_ERROR', message: 'upstream_error: Upstream request failed' } } },
-  ])
-  const scripted = [{ type: 'finish', reason: { kind: 'error', failure: upstreamFailure } }]
-  const chunks = await drain(
-    streamWithFlatten(
-      fake,
-      { ...settings, flattenAtSteps: 1000, upstreamRetries: 2 },
-      request(2),
-      passThrough(scripted),
-    ),
-  )
-  assert.equal(fake.calls.length, 2, 'two retries follow the first attempt')
-  assert.equal(chunks.at(-1).reason.kind, 'error', 'the failure is surfaced once retries run out')
-})
-
-test('does not replay an upstream failure after visible output', async () => {
-  const fake = host()
-  const scripted = [
-    { type: 'text-delta', index: 0, text: 'partial answer' },
-    { type: 'finish', reason: { kind: 'error', failure: upstreamFailure } },
-  ]
-  const chunks = await drain(
-    streamWithFlatten(fake, { ...settings, flattenAtSteps: 1000 }, request(2), passThrough(scripted)),
-  )
-  assert.equal(fake.calls.length, 0, 'partial output is never duplicated')
-  assert.equal(chunks.at(-1).reason.kind, 'error')
-})
-
-test('leaves upstream retries off when the row disables them', async () => {
-  const fake = host()
-  const scripted = [{ type: 'finish', reason: { kind: 'error', failure: upstreamFailure } }]
-  const chunks = await drain(
-    streamWithFlatten(
-      fake,
-      { ...settings, flattenAtSteps: 1000, retryUpstreamErrors: false },
-      request(2),
-      passThrough(scripted),
-    ),
-  )
-  assert.equal(fake.calls.length, 0)
-  assert.equal(chunks.at(-1).reason.kind, 'error')
-})
-
-test('does not retry a deterministically invalid request', async () => {
-  const fake = host()
-  const scripted = [
-    { type: 'finish', reason: { kind: 'error', failure: { code: 'INVALID_REQUEST', message: 'upstream_error: bad tool schema' } } },
-  ]
-  const chunks = await drain(
-    streamWithFlatten(fake, { ...settings, flattenAtSteps: 1000 }, request(2), passThrough(scripted)),
-  )
-  assert.equal(fake.calls.length, 0, 'a request defect is not retried')
-  assert.equal(chunks.at(-1).reason.kind, 'error')
+  assert.equal(fake.calls.length, 0, 'the stream layer does not re-issue the request')
+  assert.deepEqual(chunks.at(-1), { type: 'finish', reason: { kind: 'error', failure } }, 'the loop sees the failure')
 })
