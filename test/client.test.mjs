@@ -205,3 +205,35 @@ test('the bundle declares a single-image detail document and no README fallback'
     assert.doesNotMatch(svg, /<text|<script|<foreignObject/, 'the preview is text-free and self-contained')
   }
 })
+
+test('renders a per-provider remote compact checkbox on folded provider cards and writes compactProviders', async () => {
+  const { harness } = await booted()
+  const block = harness.registrations[0]
+  const t = (key) => harness.dictionaries[0].dictionary.en[key] ?? key
+  const writes = []
+  const form = {
+    state: {
+      status: 'ready',
+      value: { providers: ['openai-gw', 'claude-gw'], compactProviders: ['openai-gw'] },
+      user: {},
+      revision: 2,
+      writable: true,
+    },
+    mutate: async (ops) => {
+      writes.push(ops)
+      return true
+    },
+  }
+  const tree = render({ type: block.component, props: { view: 'page', form, t }, children: [] })
+  const toggles = findAll(tree, (node) => node.type === 'input' && node.props?.type === 'checkbox')
+  const openaiToggle = toggles.find((node) => node.props.id === 'plugin-config-turn-limit-compact-openai-gw')
+  const claudeToggle = toggles.find((node) => node.props.id === 'plugin-config-turn-limit-compact-claude-gw')
+  assert.ok(openaiToggle, 'openai-gw card shows a remote compact checkbox')
+  assert.ok(claudeToggle, 'claude-gw card shows a remote compact checkbox')
+  assert.equal(openaiToggle.props.checked, true)
+  assert.equal(claudeToggle.props.checked, false)
+
+  claudeToggle.props.onChange()
+  await new Promise((resolve) => setTimeout(resolve, 0))
+  assert.deepEqual(writes[0], [{ op: 'set', path: ['compactProviders'], value: ['openai-gw', 'claude-gw'] }])
+})

@@ -1,25 +1,24 @@
 /**
- * Turn-limit flattening for provider gateways that cap the number of model turns
+ * Turn-limit mitigation for provider gateways that cap the number of model turns
  * in one conversation.
  *
- * Reference behaviour (measured on one such gateway, 2026-11-28): its request of
- * step 101 was answered with HTTP 400 `session_turn_limit_exceeded` and ended the
- * turn. Its counter is derived from the request payload — one count per assistant
- * turn, including turns whose only output was tool calls — so rewriting older
- * turns into user-role text makes the same conversation acceptable again without
- * losing its content. The plugin itself knows no provider: the user selects the
- * providers it may act on.
- *
- * This plugin intercepts `llm/stream`, folds all but the most recent turns into a
- * single user message carrying a text transcript, and streams the flattened
- * request instead. Because the agent loop rebuilds every request from the session
- * log, the rewrite is applied per request; the session log, the UI transcript and
- * resume behaviour stay untouched.
+ * Per-provider strategy:
+ * - Providers listed in `compactProviders` (enabled via the "Remote compact"
+ *   checkbox on each provider card) use wire-level `POST .../responses/compact`
+ *   via targeted `globalThis.fetch` interception (scoped with
+ *   `AsyncLocalStorage` from `llm/stream`), preserving opaque encrypted
+ *   reasoning and compaction items natively.
+ * - All other selected providers use encrypted-safe flattening (`flatten.js`):
+ *   encrypted/redacted reasoning blocks are stripped from the archive, the fold
+ *   boundary aligns to real `user` turns, and uninterrupted long tool-call
+ *   chains with encrypted reasoning automatically fall back to a full archive
+ *   reset (`keptSteps = 0`).
  */
 import { appendFile } from 'node:fs/promises'
 
 import z from '@deepseek-ai/schemastery'
 
+import { createCompactFetch, runStreamInContext, usesRemoteCompact } from './compact.js'
 import { APPLIED, streamWithFlatten } from './stream.js'
 import { appliesToProvider, createUpstreamRecovery } from './retry.js'
 
@@ -27,6 +26,7 @@ import { appliesToProvider, createUpstreamRecovery } from './retry.js'
 const DEFAULTS = {
   enabled: true,
   providers: [],
+  compactProviders: [],
   flattenAtSteps: 90,
   keepRecentSteps: 12,
   retryOnLimitError: true,
@@ -46,14 +46,15 @@ const DEFAULTS = {
  *
  * Every field is `volatile()`: only live fields are projected into the Plugins
  * page's settings card, and only live fields can be edited there without
- * remounting the row. The card in `client.js` writes `providers` through the same
- * form, so a non-live field would leave the user with nothing to edit.
+ * remounting the row. The card in `client.js` writes `providers` and
+ * `compactProviders` through the same form, so a non-live field would leave the
+ * user with nothing to edit.
  */
 export const Config = z.object({
   enabled: z
     .boolean()
     .default(true)
-    .description('Fold older turns when a conversation grows past the limit.')
+    .description('Compact or fold older turns when a conversation grows past the limit.')
     .volatile(),
   providers: z
     .array(z.string())
@@ -62,20 +63,27 @@ export const Config = z.object({
       'Provider ids the user selects for this capability; `*` selects every provider. Empty keeps the plugin inactive.',
     )
     .volatile(),
+  compactProviders: z
+    .array(z.string())
+    .default([])
+    .description(
+      'Subset of selected providers that use remote OpenAI /responses/compact via fetch interception; `*` enables remote compact for every selected provider.',
+    )
+    .volatile(),
   flattenAtSteps: z
     .number()
     .default(90)
-    .description('First fold threshold; between folds the unfolded tail stays below this value.')
+    .description('First compact/fold threshold; between boundaries the tail stays below this value.')
     .volatile(),
   keepRecentSteps: z
     .number()
     .default(12)
-    .description('Minimum unfolded tail kept as original assistant/tool messages; clamped below the threshold.')
+    .description('Minimum recent model-output runs kept uncompacted/unfolded; clamped below the threshold.')
     .volatile(),
   retryOnLimitError: z
     .boolean()
     .default(true)
-    .description('When a turn-limit error arrives anyway, fold and retry the request instead of failing the turn.')
+    .description('When a turn-limit error arrives anyway, compact/fold deeper and retry the request instead of failing the turn.')
     .volatile(),
   retryUpstreamErrors: z
     .boolean()
@@ -102,27 +110,27 @@ export const Config = z.object({
   keepReasoning: z
     .boolean()
     .default(true)
-    .description('Keep archived reasoning text inside the fold; turn off to skip reasoning blocks entirely.')
+    .description('Flatten mode: keep plaintext reasoning text inside the fold (encrypted reasoning is always stripped safely).')
     .volatile(),
   maxTextChars: z
     .number()
     .default(0)
-    .description('Characters kept per folded text block; 0 keeps every character.')
+    .description('Flatten mode: characters kept per folded text block; 0 keeps every character.')
     .volatile(),
   maxToolChars: z
     .number()
     .default(0)
-    .description('Characters kept per folded tool result; 0 keeps every character.')
+    .description('Flatten mode: characters kept per folded tool result; 0 keeps every character.')
     .volatile(),
   maxFlatChars: z
     .number()
     .default(0)
-    .description('Total character budget across all archived user-message blocks; 0 keeps everything.')
+    .description('Flatten mode: total character budget across all archived user-message blocks; 0 keeps everything.')
     .volatile(),
   tracePath: z
     .string()
     .default('')
-    .description('Optional file that receives one JSON line per folded request.')
+    .description('Optional file that receives one JSON line per compacted/folded request.')
     .volatile(),
 })
 
@@ -163,7 +171,8 @@ export const inject = ['llm']
 const PROVIDERS_ROUTE = '/api/dsh-turn-limit-flatten/providers'
 
 /**
- * Install the `llm/stream` listener and the provider directory the settings card reads.
+ * Install the `llm/stream` listener, the targeted `fetch` interceptor for
+ * remote-compact providers, and the provider directory the settings card reads.
  * @param ctx - the plugin's Host context.
  * @param config - the row's validated configuration.
  */
@@ -174,6 +183,21 @@ export function apply(ctx, config) {
     llm: ctx.llm,
     trace: (settings, options, plan, trigger) => trace(ctx, settings, options, plan, trigger),
   }
+
+  ctx.effect(() => {
+    if (typeof globalThis.fetch !== 'function') return () => {}
+    const originalFetch = globalThis.fetch
+    const wrappedFetch = createCompactFetch({
+      baseFetch: originalFetch,
+      logger: ctx.logger,
+      trace: (settings, reqCtx, plan, trigger) => traceCompact(ctx, settings, reqCtx, plan, trigger),
+    })
+    globalThis.fetch = wrappedFetch
+    return () => {
+      if (globalThis.fetch === wrappedFetch) globalThis.fetch = originalFetch
+    }
+  }, 'turn-limit-flatten: responses compact fetch interceptor')
+
   ctx.on(
     'llm/stream',
     (options, next) => {
@@ -192,6 +216,17 @@ export function apply(ctx, config) {
           )
         }
         return next()
+      }
+      if (usesRemoteCompact(settings, options.provider)) {
+        return runStreamInContext(
+          {
+            provider: options.provider,
+            model: options.model,
+            sessionId: options.sessionId,
+            settings,
+          },
+          next,
+        )
       }
       return streamWithFlatten(host, settings, options, next)
     },
@@ -260,6 +295,29 @@ function trace(ctx, settings, options, plan, trigger) {
     flatChars: plan.flatChars,
     sent: measure(plan.messages),
     before: measure(options.messages ?? []),
+  }
+  appendFile(target, `${JSON.stringify(record)}\n`).catch((error) => {
+    ctx.logger.warn(`turn-limit-flatten: cannot write ${target}: ${error.message}`)
+  })
+}
+
+/** Append one wire-level compact record to the optional trace file. */
+function traceCompact(ctx, settings, reqCtx, plan, trigger) {
+  const target = typeof settings.tracePath === 'string' ? settings.tracePath : ''
+  if (target.length === 0) return
+  const record = {
+    at: new Date().toISOString(),
+    provider: reqCtx.provider,
+    model: reqCtx.model,
+    session: typeof reqCtx.sessionId === 'string' ? reqCtx.sessionId : undefined,
+    trigger,
+    totalRuns: plan.totalRuns,
+    compactedRuns: plan.compactedRuns,
+    keptRuns: plan.keptRuns,
+    prefixItems: plan.prefix.length,
+    compactedItems: plan.compactedItems,
+    tailItems: plan.tail.length,
+    cacheHit: plan.cacheHit,
   }
   appendFile(target, `${JSON.stringify(record)}\n`).catch((error) => {
     ctx.logger.warn(`turn-limit-flatten: cannot write ${target}: ${error.message}`)

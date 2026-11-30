@@ -44,8 +44,13 @@ window.__ModuleLoader__.load({
       dropToRemove: 'Drop here to remove',
       allLabel: 'Every provider',
       allHint: 'Fold any provider that reaches the threshold, including ones added later.',
+      remoteCompact: 'Remote compact',
+      remoteCompactHint:
+        'Use OpenAI /responses/compact for this provider; when unchecked, encrypted reasoning is stripped safely with user-boundary alignment and full-reset fallback.',
+      remoteCompactAllLabel: 'Enable remote compact for every provider',
+      remoteCompactAllHint: 'Use OpenAI /responses/compact for all providers; leave off for non-OpenAI models.',
       reasoningLabel: 'Keep reasoning in the fold',
-      reasoningHint: 'Archived reasoning text is regrouped verbatim. Turn this off to skip reasoning blocks entirely.',
+      reasoningHint: 'Archived plaintext reasoning is regrouped verbatim (encrypted blocks are always stripped safely). Turn this off to skip reasoning blocks entirely.',
       reasoningSaving: 'Saving the reasoning setting…',
       extraLabel: 'Additional provider ids',
       extraHint: 'Comma-separated ids for providers this deployment has not registered yet.',
@@ -89,8 +94,13 @@ window.__ModuleLoader__.load({
       dropToRemove: '拖回此处可移除',
       allLabel: '所有提供方',
       allHint: '任何达到阈值的提供方都折叠，包括之后新增的。',
+      remoteCompact: '远程 compact',
+      remoteCompactHint:
+        '对该 provider 启用 OpenAI 远程 /responses/compact；未勾选时自动按剥离加密推理 + user 边界对齐与全量重置折叠。',
+      remoteCompactAllLabel: '为所有提供方开启远程 compact',
+      remoteCompactAllHint: '对所有提供方启用 OpenAI /responses/compact；若包含非 OpenAI 模型建议保持关闭。',
       reasoningLabel: '打组时保留推理',
-      reasoningHint: '归档会逐字保留推理文本；关闭后打组时直接跳过推理块。',
+      reasoningHint: '归档会保留明文推理（加密推理块始终安全剥离）；关闭后打组时直接跳过全部推理块。',
       reasoningSaving: '正在保存推理设置…',
       extraLabel: '额外 provider id',
       extraHint: '用逗号分隔尚未注册的 provider id。',
@@ -208,6 +218,22 @@ window.__ModuleLoader__.load({
         background: dragging ? 'var(--dsw-alias-bg-layer-3)' : 'var(--dsw-alias-bg-base)',
         cursor: draggable ? 'grab' : 'default',
         opacity: dragging ? 0.6 : 1,
+      }
+    }
+
+    /** @param {boolean} disabled @returns {Record<string, string>} inline remote-compact toggle style. */
+    function compactToggleStyle(disabled) {
+      return {
+        display: 'inline-flex',
+        alignItems: 'center',
+        gap: '4px',
+        fontSize: '11px',
+        lineHeight: '1.4',
+        color: 'var(--dsw-alias-label-secondary)',
+        whiteSpace: 'nowrap',
+        cursor: disabled ? 'default' : 'pointer',
+        opacity: disabled ? 0.5 : 1,
+        userSelect: 'none',
       }
     }
 
@@ -346,14 +372,23 @@ window.__ModuleLoader__.load({
     }
 
     /**
-     * One provider row: a grip, its id and display name, and one action button.
-     * @param {{ t: Function, entry: { id: string, name?: string }, draggable: boolean, dragging: boolean,
-     *   actionLabel: string, disabled: boolean, onAction: Function, onDragStart?: Function, onDragEnd?: Function }} props
-     *   - the row's data and handlers.
-     * @returns {unknown} the row.
+     * One provider row: a grip, its id and display name, an optional remote-compact
+     * checkbox (on folded cards), and one action button.
      */
     function ProviderRow(props) {
-      const { t, entry, draggable, dragging, actionLabel, disabled, onAction } = props
+      const {
+        t,
+        entry,
+        draggable,
+        dragging,
+        actionLabel,
+        disabled,
+        onAction,
+        showCompact,
+        compactChecked,
+        compactDisabled,
+        onToggleCompact,
+      } = props
       const name = entry.name === undefined || entry.name === entry.id ? t('unknownRoute') : entry.name
       return h(
         'div',
@@ -381,16 +416,33 @@ window.__ModuleLoader__.load({
           h('span', { style: itemIdStyle, title: entry.id }, entry.id),
           h('span', { style: itemNameStyle }, name),
         ),
+        showCompact
+          ? h(
+              'label',
+              {
+                htmlFor: `plugin-config-turn-limit-compact-${entry.id}`,
+                title: t('remoteCompactHint'),
+                style: compactToggleStyle(compactDisabled),
+                onClick: (event) => event.stopPropagation(),
+              },
+              h('input', {
+                id: `plugin-config-turn-limit-compact-${entry.id}`,
+                type: 'checkbox',
+                checked: compactChecked,
+                disabled: compactDisabled,
+                onChange: onToggleCompact,
+              }),
+              t('remoteCompact'),
+            )
+          : null,
         h('button', { type: 'button', style: smallButtonStyle(disabled), disabled, onClick: onAction }, actionLabel),
       )
     }
 
     /**
      * The provider selection: a draggable directory on the left, the folded set on
-     * the right, an "every provider" switch, and a free-text row for unregistered ids.
-     * @param {{ t: (key: string) => string, state: Record<string, unknown>, write: (ops: object[]) => Promise<boolean> }} props
-     *   - locale reader and the entry's form face.
-     * @returns {unknown} the block.
+     * the right (each card with a per-provider Remote compact checkbox), an
+     * "every provider" switch, and a free-text row for unregistered ids.
      */
     function ProviderForm(props) {
       const { t, state, write } = props
@@ -399,6 +451,8 @@ window.__ModuleLoader__.load({
       const accepted = idsOf(state.value?.providers)
       const acceptedWildcard = accepted.includes('*')
       const acceptedText = accepted.join('\u0000')
+      const compactIds = idsOf(state.value?.compactProviders)
+      const compactAll = compactIds.includes('*')
 
       const [folded, setFolded] = React.useState(() => accepted.filter((id) => id !== '*'))
       const [wildcard, setWildcard] = React.useState(acceptedWildcard)
@@ -409,6 +463,7 @@ window.__ModuleLoader__.load({
       const [saving, setSaving] = React.useState(false)
       const [failed, setFailed] = React.useState(false)
       const [reasoningBusy, setReasoningBusy] = React.useState(false)
+      const [compactBusy, setCompactBusy] = React.useState(false)
       const keepReasoning = state.value?.keepReasoning !== false
 
       React.useEffect(() => {
@@ -437,6 +492,25 @@ window.__ModuleLoader__.load({
       const unfold = (id) => {
         setDirty(true)
         setFolded((current) => current.filter((entry) => entry !== id))
+      }
+
+      const writeCompact = (nextIds) => {
+        setCompactBusy(true)
+        void (async () => {
+          try {
+            await write([{ op: 'set', path: ['compactProviders'], value: nextIds }])
+          } catch {
+            setFailed(true)
+          } finally {
+            setCompactBusy(false)
+          }
+        })()
+      }
+
+      const toggleCompactFor = (id) => {
+        const base = compactIds.filter((entry) => entry !== '*')
+        const next = base.includes(id) ? base.filter((entry) => entry !== id) : [...base, id]
+        writeCompact(next)
       }
 
       /** Every id this form would write, in a stable order. */
@@ -473,7 +547,7 @@ window.__ModuleLoader__.load({
         if (typeof id === 'string' && id.length > 0) handler(id)
       }
 
-      const rowProps = (entry, actionLabel, onAction) => ({
+      const rowProps = (entry, actionLabel, onAction, withCompact) => ({
         key: entry.id,
         t,
         entry,
@@ -482,6 +556,10 @@ window.__ModuleLoader__.load({
         actionLabel,
         disabled: locked,
         onAction,
+        showCompact: withCompact,
+        compactChecked: compactAll || compactIds.includes(entry.id),
+        compactDisabled: busy || compactBusy || compactAll,
+        onToggleCompact: () => toggleCompactFor(entry.id),
         onDragStart: setDragging,
         onDragEnd: () => {
           setDragging(null)
@@ -492,12 +570,12 @@ window.__ModuleLoader__.load({
       const availableBody =
         availableEntries.length === 0
           ? h('p', { style: emptyStyle }, t('availableEmpty'))
-          : availableEntries.map((entry) => h(ProviderRow, rowProps(entry, t('add'), () => fold(entry.id))))
+          : availableEntries.map((entry) => h(ProviderRow, rowProps(entry, t('add'), () => fold(entry.id), false)))
 
       const foldedBody =
         foldedEntries.length === 0
           ? h('p', { style: emptyStyle }, t('foldedEmpty'))
-          : foldedEntries.map((entry) => h(ProviderRow, rowProps(entry, t('remove'), () => unfold(entry.id))))
+          : foldedEntries.map((entry) => h(ProviderRow, rowProps(entry, t('remove'), () => unfold(entry.id), true)))
 
       let directoryNote = null
       if (directory.status === 'loading') directoryNote = h('p', { style: hintStyle }, t('loadingProviders'))
@@ -636,6 +714,28 @@ window.__ModuleLoader__.load({
             t('allLabel'),
           ),
           h('p', { style: hintStyle }, t('allHint')),
+          wildcard
+            ? h(
+                'div',
+                { style: { marginTop: '8px', paddingLeft: '20px' } },
+                h(
+                  'label',
+                  {
+                    htmlFor: 'plugin-config-turn-limit-compact-all',
+                    style: { ...labelStyle, display: 'flex', alignItems: 'center', gap: '8px', fontWeight: 500 },
+                  },
+                  h('input', {
+                    id: 'plugin-config-turn-limit-compact-all',
+                    type: 'checkbox',
+                    checked: compactAll,
+                    disabled: busy || compactBusy,
+                    onChange: () => writeCompact(compactAll ? [] : ['*']),
+                  }),
+                  t('remoteCompactAllLabel'),
+                ),
+                h('p', { style: hintStyle }, t('remoteCompactAllHint')),
+              )
+            : null,
         ),
         h(
           'div',

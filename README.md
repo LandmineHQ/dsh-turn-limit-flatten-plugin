@@ -8,15 +8,23 @@ turn with HTTP 400 `session_turn_limit_exceeded`, which ends the turn before the
 model produces anything. Every later request carries the same history, so the
 session stays blocked.
 
-This plugin folds older history into a clearly labelled user-role text archive
-before the cap is reached and keeps a bounded recent tail in its native
-assistant/tool structure. The provider then sees far fewer model turns, and the
-conversation continues with its content intact.
+This plugin keeps the request below that cap in one of two ways, chosen per
+provider:
+
+- **Remote compaction** (`compactProviders`): the outgoing request is rewritten on
+  the wire to call the gateway's own `POST /responses/compact` endpoint, so encrypted
+  reasoning and the `compaction` item the gateway returns stay native and opaque.
+- **Encrypted-safe folding** (every other selected provider): older history becomes
+  a clearly labelled user-role text archive, and the kept tail starts at a real
+  `user` turn so no orphaned encrypted reasoning block follows the archive.
+
+Either way the provider sees fewer model turns and the conversation continues with
+its content intact.
 
 - The session log, the transcript in the UI, resume and fork are **unchanged**; only
   the outgoing request is rewritten, and it is rebuilt from the log on every step.
-- The plugin knows **no provider**. You choose which providers it may act on; with
-  no selection it stays inactive.
+- The plugin knows **no provider**. You choose which providers it may act on, and
+  which of them use remote compaction; with no selection it stays inactive.
 
 ## Install
 
@@ -29,8 +37,8 @@ From Git: install the spec `github:LandmineHQ/dsh-turn-limit-flatten-plugin`.
 
 ## Configure
 
-The bundle ships `providers: []` on purpose, so installing it changes nothing until
-you name the providers to fold.
+The bundle ships `providers: []` and `compactProviders: []` on purpose, so installing
+it changes nothing until you name the providers it may act on.
 
 **In the app:** open **Plugins** → the bundle's page → the row's configure control.
 The card there lists the provider routes this deployment offers. Drag a route into
@@ -38,6 +46,12 @@ The card there lists the provider routes this deployment offers. Drag a route in
 alone; tick **Every provider** for `*`; then **Save**. Ids the directory does not
 list yet can be typed in the additional-ids field. Drag-and-drop is an enhancement —
 every action also has a button.
+
+Each row in **Folded set** carries a **Remote compact** checkbox, saved immediately
+as `compactProviders`. Leave it clear to fold that provider; tick it to use the
+gateway's `/responses/compact` instead. With **Every provider** on, one switch below
+it writes `compactProviders: ["*"]`, which means "remote-compact every selected
+provider" rather than "fold everything".
 
 **In a patch layer:** for example `<DSH_HOME>/profiles/<profile>/cordis.patch.yml`:
 
@@ -47,6 +61,8 @@ every action also has a button.
   config:
     providers:
       - your-provider-id
+    compactProviders:
+      - your-responses-gateway-id
 ```
 
 | `providers` value | Effect |
@@ -60,26 +76,28 @@ the defaults below.
 
 | Field | Default | Meaning |
 | --- | --- | --- |
-| `enabled` | `true` | Turn the fold off without uninstalling. |
+| `enabled` | `true` | Turn the plugin off without uninstalling. |
 | `providers` | `[]` | Provider ids you select; `*` selects all; empty keeps the plugin inactive. |
-| `keepReasoning` | `true` | Keep archived reasoning text in the fold; `false` skips reasoning blocks entirely. |
-| `flattenAtSteps` | `90` | First fold threshold; the unfolded tail stays below it. The fold interval is `flattenAtSteps - min(keepRecentSteps, flattenAtSteps - 1)`. |
-| `keepRecentSteps` | `12` | Desired minimum unfolded tail kept in native structure; clamped below the threshold. |
-| `retryOnLimitError` | `true` | If the gateway reports the cap anyway, fold deeper and retry inside the step. |
+| `compactProviders` | `[]` | Subset of the selected ids that use `/responses/compact` instead of folding; `*` covers every selected provider. Empty folds everything. |
+| `keepReasoning` | `true` | Folding: keep archived plaintext reasoning. Encrypted and redacted blocks are always stripped, keeping their readable `summary`; `false` skips reasoning blocks entirely. |
+| `flattenAtSteps` | `90` | First compaction/fold threshold; the untouched tail stays below it. The interval is `flattenAtSteps - min(keepRecentSteps, flattenAtSteps - 1)`. |
+| `keepRecentSteps` | `12` | Desired minimum native tail kept unfolded and uncompacted; `0` archives every completed turn in one reset. Clamped below the threshold. |
+| `retryOnLimitError` | `true` | If the gateway reports the cap anyway, compact or fold deeper and retry inside the step. |
 | `retryUpstreamErrors` | `true` | Retry a selected provider's transient upstream failure (`PI_AI_ERROR`) instead of ending the turn. |
 | `upstreamRetries` | `3` | Extra attempts for one upstream failure; `0` disables them. |
 | `upstreamRetryDelayMs` | `1000` | First backoff delay; later attempts double it. |
 | `upstreamRetryMaxDelayMs` | `8000` | Upper bound for one upstream retry delay. |
-| `maxTextChars` | `0` | Characters kept per archived text or reasoning block; `0` keeps everything. |
-| `maxToolChars` | `0` | Characters kept per archived tool result; `0` keeps everything. |
-| `maxFlatChars` | `0` | Total character budget across all archive blocks; `0` keeps everything. |
-| `tracePath` | `''` | Optional JSONL file receiving one statistics line per folded request. |
+| `maxTextChars` | `0` | Folding: characters kept per archived text or reasoning block; `0` keeps everything. |
+| `maxToolChars` | `0` | Folding: characters kept per archived tool result; `0` keeps everything. |
+| `maxFlatChars` | `0` | Folding: total character budget across all archive blocks; `0` keeps everything. |
+| `tracePath` | `''` | Optional JSONL file receiving one statistics line per rewritten request. |
 
 ## How it works
 
-Folding happens at **quantized boundaries** so that consecutive requests stay
-nested and a provider can reuse cached prefixes. With `S` assistant messages in the
-request, `T = flattenAtSteps` and `K = keepRecentSteps`:
+Folding is the default for a selected provider; the section on remote compaction below
+covers the providers you opt into it. Folding happens at **quantized boundaries** so
+that consecutive requests stay nested and a provider can reuse cached prefixes. With
+`S` assistant messages in the request, `T = flattenAtSteps` and `K = keepRecentSteps`:
 
 ```text
 Keff   = min(K, T - 1)
@@ -109,12 +127,50 @@ plugin.
 dynamic tool additions and removals there. History is therefore archived in
 segments around them, and the character budget is shared across those segments.
 
+Archived reasoning is filtered by provenance: blocks the provider encrypted or
+redacted are never turned into text, because ciphertext in a text archive is noise
+the model cannot use. Their readable `summary`, when the provider sends one,
+survives as `【思考摘要】`; plaintext reasoning survives as `【思考】`.
+
+## How remote compact works
+
+Remote compaction keeps the history the gateway itself prepared. For a provider in
+`compactProviders` the plugin wraps `globalThis.fetch` once, and through an
+`AsyncLocalStorage` context set on that provider's `llm/stream` call it recognises
+the `POST …/responses` request about to be sent. Requests outside that context, to
+other endpoints (`/chat/completions`), with another method, or without an `input`
+array pass through untouched, and the wrapper is removed when the plugin unloads.
+
+1. The request's `input` array is counted the way the gateway counts turns:
+   contiguous runs of model output — `reasoning`, `assistant` messages and `*_call`
+   tool calls — count once each, with their results in between.
+2. At or above `flattenAtSteps`, the prefix of completed runs goes to
+   `POST <same origin and path prefix>/responses/compact`. `configuration_update`
+   items are removed from it and the newest one is re-appended afterwards.
+3. The endpoint's `output` array — the opaque `compaction` item plus whatever it
+   chooses to keep — replaces that prefix. Everything after the boundary keeps its
+   original items, including `encrypted_content`.
+4. The boundary follows the same quantization as the fold, so consecutive requests
+   send a byte-identical compacted prefix until the boundary moves.
+
+Compacted prefixes are cached in memory (bounded LRU, 64 entries) under a SHA-256 of
+`[url, model, instructions, prefix]`, and concurrent identical requests share one
+call. A cache hit skips the extra round trip; a boundary move costs one
+`/responses/compact` call.
+
+If the gateway reports the turn cap below the threshold, the plugin compacts the
+deeper prefix and re-sends once. If the compaction call itself fails — a gateway
+without the endpoint, a rejected payload — the original request is sent unchanged,
+or the gateway's original error is surfaced, with one warning line naming the
+reason.
+
 ## Failures it absorbs
 
 Two failures would otherwise end the turn.
 
 - **Turn cap.** When the gateway still reports `session_turn_limit_exceeded`, the
-  plugin folds deeper and re-issues the request once, inside the same step.
+  plugin compacts or folds deeper and re-issues the request once, inside the same
+  step.
 - **Flaky upstream.** The harness retries `TRANSPORT`, `SERVER`, `TIMEOUT`,
   `RATE_LIMIT` and `EMPTY_RESPONSE` itself, but a pi-ai stream failure arrives as
   `PI_AI_ERROR` carrying gateway text such as `upstream_error: Upstream request
@@ -136,7 +192,9 @@ cancels.
 The fold is a regrouping, not a summary, and it shortens nothing by default:
 
 - Every archived message is rendered **in order and in full** — user text, assistant
-  text, `【思考】` reasoning, complete tool-call arguments and complete tool results.
+  text, `【思考】` plaintext reasoning, complete tool-call arguments and complete tool
+  results. Encrypted reasoning blocks are the one exception: they are stripped, and
+  only their readable `【思考摘要】` summary is kept when the provider sends one.
 - Images travel with the archive as their original `image` content blocks, so pixels
   survive; the surrounding text marks each one by name, size and media type. Files are
   rendered with DSH's own stable file handle, exactly as a live request would send them.
@@ -153,6 +211,18 @@ The fold is a regrouping, not a summary, and it shortens nothing by default:
 - Because the archive is verbatim, it grows with the session: it holds roughly the
   whole transcript minus the kept tail. The turn cap is avoided; the model's context
   window is the remaining bound.
+- Remote compaction depends on the gateway serving `POST /responses/compact` for the
+  same origin and path prefix, accepting the request's items after the
+  `configuration_update` ones are removed. A gateway that does not serve it falls
+  back to the unmodified request.
+- The compacted prefix is the provider's opaque output. The plugin can neither read
+  nor edit it, and each compacted boundary move costs one provider call; whether that
+  call is billed, cached or rate-limited is the provider's decision.
+- The interception parses the outgoing body once per request it intercepts, so the
+  cost scales with request size, and a body that is not JSON is forwarded unchanged.
+- When the kept tail holds encrypted reasoning, the fold boundary must land on a real
+  `user` turn, or on a full reset when a single tool-call chain has none. The native
+  tail can therefore end up shorter than `keepRecentSteps`.
 - The retry path for the turn cap only fires before any visible output; once text,
   reasoning or a tool call has streamed, the failure is surfaced unchanged. A retry
   re-enters the `llm` service, so the waterfall runs twice and the provider route is
@@ -166,9 +236,16 @@ is running leaves that session blocked again on its next request.
 ## Tests
 
 ```bash
-node test/flatten.test.mjs   # boundaries, ordering, budget, attachments, error matching
+node test/flatten.test.mjs   # boundaries, ordering, budget, attachments, encrypted reasoning, error matching
+node test/compact.test.mjs   # /responses/compact planning, interception, caching, error paths
 node test/stream.test.mjs    # interception, retry rules, provider selection
+node test/client.test.mjs    # settings card, remote-compact checkbox, detail document
+node test/config.test.mjs    # schema defaults and volatile fields
+node test/retry.test.mjs     # upstream failure classification and backoff
+node test/package.test.mjs   # the packed file list covers every imported module
 ```
+
+`node --test test/` runs the whole set.
 
 ## License
 

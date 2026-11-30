@@ -17,6 +17,17 @@
 - 归档把多个历史角色合并为用户文本，角色信任边界只能靠明确提示缓解，无法完全重建。
 - `tracePath` 是不轮转的追加日志；长期开启需自行轮转。默认关闭且只记录统计。
 
+## 0.8.0：远程 compact 路径的审计结论
+
+0.8.0 新增 `compact.js`：对 `compactProviders` 中的 provider，在 `ctx.effect` 中包装一次 `globalThis.fetch`，以 `llm/stream` 上设置的 `AsyncLocalStorage` 上下文限定作用域，把请求 `input` 前缀交给网关的 `POST …/responses/compact` 并以返回的 `output` 替换该前缀。折叠路径同时改为加密推理安全版本（剥离加密块、边界对齐真实 `user` 轮次、必要时全量重置）。
+
+审计确认的残余风险：
+
+1. **进程级 `fetch` 包装。** 该包装对全进程可见，作用域靠上下文限定：只有处于 compact provider 的 `llm/stream` 上下文内、且目标路径以 `/responses` 结尾的 POST 才会被读取请求体并可能被改写，其余一律透传，卸载时恢复原函数。若后续某适配器在该上下文中向 `/responses` 发送非标准载荷，仍会经过同一路径；「无 `input` 数组即透传」是现有的兜底。
+2. **端点可用性与计费。** `/responses/compact` 是否提供、如何计费与限流由网关决定。插件仅在调用失败时回落为发送原始请求，并把网关的原始错误原样返回，不重试 compact 调用本身。
+3. **加密推理识别为启发式。** 判定依据是标记字段（`redacted`/`encrypted`/`encrypted_content`/`signature`/`thinkingSignature`/`data`）与文本形态（Fernet 前缀、长 base64 串、含 `encrypted_content` 的 JSON）。误判为加密会丢弃可读明文推理（有 `summary` 时保留摘要）；误判为明文会把密文写入归档，可通过 `keepReasoning: false` 规避。
+4. **前缀缓存为有界内存缓存。** LRU 上限 64 项，仅保存 provider 返回的项，不保存请求体；in-flight 表只保存正在去重的调用，随调用结束清空。
+
 ## 内存与资源结论
 
 未发现常驻内存泄漏：插件不维护 per-session 状态、不持有定时器或长期正文缓存；监听随插件 Context 释放；每次 stream 的中间状态仅存活于该请求。Trace 追加写入有错误捕获并在写完释放文件句柄。计划重建复杂度随历史线性增长，属于单次请求内的短期分配。
@@ -33,8 +44,13 @@
 ## 测试
 
 ```bash
-node test/flatten.test.mjs   # 15 项：边界、顺序、预算、附件、错误识别
+node test/flatten.test.mjs   # 20 项：边界、顺序、预算、附件、加密推理、错误识别
+node test/compact.test.mjs   # 10 项：线上计划、拦截、缓存、失败回落
 node test/stream.test.mjs    # 7 项：拦截、重试规则、provider 选择、句柄透传
+node test/client.test.mjs    # 6 项：设置卡片、远程 compact 复选框、详情文档
+node test/config.test.mjs    # 4 项：schema 默认值与 volatile 字段
+node test/retry.test.mjs     # 7 项：上游故障分类与退避
+node test/package.test.mjs   # 3 项：发布文件列表覆盖被导入模块
 ```
 
 未覆盖：provider 实际计费与缓存命中率、HMR 路由竞态、以及本仓库之外的任何部署环境。

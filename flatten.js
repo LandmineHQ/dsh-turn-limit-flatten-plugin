@@ -3,28 +3,20 @@
  * provider that counts model turns in the request payload sees fewer of them,
  * **without dropping anything the model was given**.
  *
- * Wire evidence (probes against the reference gateway, 2026-11-28):
- * - The counter is derived from the request payload, not from server-side
- *   session state: a brand-new `prompt_cache_key` was rejected exactly like the
- *   blocked session's key, and an already-blocked key passed again once the
- *   model turns were folded.
- * - One count is charged per model-output run: an assistant message plus all
- *   tool calls of that step count once (20 steps x 5 grouped tool calls passed),
- *   while tool calls separated from their message by tool results count again.
- * - Demoting assistant messages to user messages is NOT enough while the step's
- *   `function_call` items are still present; tool calls and tool results must be
- *   rendered as plain text too.
- *
- * The fold is therefore a *regrouping*: every archived message is rendered in
- * order — text, reasoning, full tool-call arguments, full tool results — and the
- * images and files it carried travel with the archive message as native content
- * blocks, so pixels and handles survive. Messages are grouped into one user
- * message per contiguous run (system/developer messages stay in place, which can
- * split the run), and the most recent turns stay untouched.
- *
- * Length caps exist only as an opt-in: all three default to 0, meaning "keep
- * everything". A deployment that hits the model's own context window can bound
- * the archive instead.
+ * Encrypted-reasoning safety (Scheme 1 + Scheme 2):
+ * 1. Encrypted / redacted / ciphertext reasoning blocks in the archived prefix
+ *    are never concatenated as plain text into the user archive (readable
+ *    `summary` text is preserved when present; plaintext reasoning is kept as
+ *    before when `keepReasoning` is enabled).
+ * 2. The fold boundary aligns to a real `user` message boundary whenever one
+ *    exists inside the valid retention window, so the kept tail never starts
+ *    mid-tool-chain with an orphaned encrypted reasoning block right after a
+ *    synthetic archive user message.
+ * 3. When a single uninterrupted tool-call chain has no intermediate `user`
+ *    boundary and the kept tail carries encrypted reasoning (or when
+ *    `keepRecentSteps === 0`), the fold automatically falls back to a full
+ *    archive reset (`keptSteps = 0`) so no orphaned encrypted reasoning is
+ *    spliced onto a rewritten prefix.
  */
 
 /** Roles whose messages are never folded. */
@@ -58,6 +50,85 @@ export function countSteps(messages) {
   let steps = 0
   for (const message of messages) if (message?.role === 'assistant') steps += 1
   return steps
+}
+
+/**
+ * Heuristic detector for opaque/encrypted reasoning payloads (Fernet tokens,
+ * long unbroken base64/URL-safe blobs, or serialized encrypted reasoning JSON).
+ * @param text - candidate reasoning text.
+ * @returns true when `text` appears to be ciphertext rather than readable prose.
+ */
+export function looksLikeEncryptedReasoning(text) {
+  if (typeof text !== 'string') return false
+  const trimmed = text.trim()
+  if (trimmed.length === 0) return false
+  if (trimmed.startsWith('gAAAAA') && !/\s/.test(trimmed)) return true
+  if (trimmed.length >= 80 && /^[A-Za-z0-9+/=_-]+$/.test(trimmed)) return true
+  if (trimmed.startsWith('{') && trimmed.endsWith('}') && /"encrypted_content"\s*:/.test(trimmed)) return true
+  return false
+}
+
+/**
+ * Whether a reasoning content block (or its aligned DSH replay entry) carries
+ * encrypted or redacted reasoning rather than plain text.
+ * @param block - content block with `type === 'reasoning'`.
+ * @param message - parent message (may carry `source.replayState`).
+ * @param blockIndex - index of `block` in `message.content`.
+ * @returns true when the block represents encrypted/redacted reasoning.
+ */
+export function isEncryptedReasoningBlock(block, message, blockIndex) {
+  if (block === null || typeof block !== 'object') return false
+  if (
+    block.redacted === true ||
+    block.encrypted === true ||
+    typeof block.encrypted_content === 'string' ||
+    typeof block.encryptedContent === 'string' ||
+    typeof block.signature === 'string' ||
+    typeof block.thinkingSignature === 'string' ||
+    typeof block.data === 'string'
+  ) {
+    return true
+  }
+  const replayBlocks = message?.source?.replayState?.blocks
+  const replay = Array.isArray(replayBlocks) ? replayBlocks[blockIndex] : undefined
+  if (replay && typeof replay === 'object') {
+    if (
+      replay.redacted === true ||
+      typeof replay.thinkingSignature === 'string' ||
+      typeof replay.signature === 'string' ||
+      typeof replay.encrypted_content === 'string'
+    ) {
+      return true
+    }
+  }
+  return looksLikeEncryptedReasoning(block.text)
+}
+
+/** Whether any assistant message in `messages` contains an encrypted reasoning block. */
+export function hasEncryptedReasoning(messages) {
+  if (!Array.isArray(messages)) return false
+  for (const message of messages) {
+    if (message?.role !== 'assistant' || !Array.isArray(message.content)) continue
+    for (let i = 0; i < message.content.length; i += 1) {
+      const block = message.content[i]
+      if (block?.type === 'reasoning' && isEncryptedReasoningBlock(block, message, i)) return true
+    }
+  }
+  return false
+}
+
+/** Extract readable summary text from an encrypted reasoning block if available. */
+function reasoningSummaryText(block) {
+  if (typeof block?.summary === 'string') return block.summary.trim()
+  if (Array.isArray(block?.summary)) {
+    const parts = []
+    for (const entry of block.summary) {
+      if (typeof entry === 'string' && entry.trim().length > 0) parts.push(entry.trim())
+      else if (typeof entry?.text === 'string' && entry.text.trim().length > 0) parts.push(entry.text.trim())
+    }
+    return parts.join('\n')
+  }
+  return ''
 }
 
 /**
@@ -107,7 +178,9 @@ function renderMessage(message, config, options, media) {
   const isTool = message?.role === 'tool'
   const textLimit = isTool ? config.maxToolChars : config.maxTextChars
   const parts = []
-  for (const block of message?.content ?? []) {
+  const blocks = Array.isArray(message?.content) ? message.content : []
+  for (let blockIndex = 0; blockIndex < blocks.length; blockIndex += 1) {
+    const block = blocks[blockIndex]
     switch (block?.type) {
       case 'text': {
         const text = clipText(block.text, textLimit, '文本')
@@ -116,6 +189,13 @@ function renderMessage(message, config, options, media) {
       }
       case 'reasoning': {
         if (config.keepReasoning === false) break
+        if (isEncryptedReasoningBlock(block, message, blockIndex)) {
+          const summary = reasoningSummaryText(block)
+          if (summary.length > 0) {
+            parts.push(`【思考摘要】${clipText(summary, textLimit, '思考')}`)
+          }
+          break
+        }
         const text = clipText(block.text, textLimit, '思考')
         if (text.length > 0) parts.push(`【思考】${text}`)
         break
@@ -221,6 +301,35 @@ function renderFolded(folded, config, options = {}) {
 }
 
 /**
+ * Find the start of any user message(s) immediately preceding `assistantIndexes[stepIndex]`,
+ * staying strictly after the previous assistant message. Returns null if no user message
+ * sits between `stepIndex - 1` and `stepIndex`.
+ */
+function userBoundaryBeforeStep(messages, assistantIndexes, stepIndex) {
+  if (stepIndex <= 0 || stepIndex >= assistantIndexes.length) return null
+  const target = assistantIndexes[stepIndex]
+  const prevAssistant = assistantIndexes[stepIndex - 1]
+  let idx = target
+  while (idx - 1 > prevAssistant && messages[idx - 1]?.role === 'user') {
+    idx -= 1
+  }
+  return idx < target ? idx : null
+}
+
+/**
+ * Compute `splitAt` for full archive reset (`foldedSteps === steps`), keeping
+ * trailing user messages (the current turn's input) intact as native messages.
+ */
+function fullResetSplitIndex(messages, assistantIndexes) {
+  let splitAt = messages.length
+  const lastAssistant = assistantIndexes[assistantIndexes.length - 1]
+  while (splitAt - 1 > lastAssistant && messages[splitAt - 1]?.role === 'user') {
+    splitAt -= 1
+  }
+  return splitAt
+}
+
+/**
  * Decide whether this request needs flattening and build the replacement messages.
  *
  * The fold boundary is quantized: the unfolded tail is allowed to grow from
@@ -228,6 +337,12 @@ function renderFolded(folded, config, options = {}) {
  * boundary move by `flattenAtSteps - keepRecentSteps` steps. Between boundaries
  * each archived run is byte-identical, so the provider can reuse the stable prefix;
  * a boundary move replaces a batch of raw history with an archive.
+ *
+ * When encrypted reasoning is present in the kept tail, the boundary snaps to a
+ * real `user` message boundary (Scheme 1); if no intermediate `user` boundary
+ * exists inside a single long tool-call chain, it falls back to a full archive
+ * reset (`keptSteps = 0`, Scheme 2) so no orphaned encrypted reasoning block is
+ * placed after a synthetic archive message.
  *
  * @param config - resolved plugin configuration.
  * @param messages - the request's messages.
@@ -241,7 +356,7 @@ export function planFlatten(config, messages, options = {}) {
   const threshold = Math.max(2, Math.trunc(config.flattenAtSteps ?? 90))
   if (options.force !== true && steps < threshold) return null
 
-  const requestedKeep = Math.max(1, Math.trunc(config.keepRecentSteps ?? 12))
+  const requestedKeep = Math.max(0, Math.trunc(config.keepRecentSteps ?? 12))
   const keepCeiling = options.force === true ? Math.min(threshold - 1, steps - 1) : threshold - 1
   const keep = Math.min(requestedKeep, keepCeiling, steps)
   if (keep >= steps) return null
@@ -249,14 +364,66 @@ export function planFlatten(config, messages, options = {}) {
   // A positive stride guarantees the tail never reaches the gateway threshold.
   const stride = threshold - keep
   const reach = steps - keep
-  const foldedSteps = options.force === true ? reach : stride * Math.floor(reach / stride)
+  let foldedSteps = options.force === true ? reach : stride * Math.floor(reach / stride)
   if (foldedSteps <= 0) return null
 
   const assistantIndexes = []
   for (let index = 0; index < messages.length; index += 1) {
     if (messages[index]?.role === 'assistant') assistantIndexes.push(index)
   }
-  const splitAt = assistantIndexes[foldedSteps]
+
+  let splitAt
+  if (foldedSteps >= steps) {
+    // Explicit full reset (`keepRecentSteps === 0`).
+    foldedSteps = steps
+    splitAt = fullResetSplitIndex(messages, assistantIndexes)
+  } else {
+    splitAt = assistantIndexes[foldedSteps]
+    if (hasEncryptedReasoning(messages.slice(splitAt))) {
+      const directUserBoundary = userBoundaryBeforeStep(messages, assistantIndexes, foldedSteps)
+      if (directUserBoundary !== null) {
+        splitAt = directUserBoundary
+      } else {
+        // Scheme 1: search for a real user boundary that still keeps tail < threshold.
+        const minFolded = Math.max(1, steps - (threshold - 1))
+        let alignedStep = null
+        let alignedSplit = null
+        // Prefer folding slightly more (closer to `foldedSteps`, moving forward toward
+        // the tail) or slightly less (down to `minFolded`), picking the nearest user
+        // boundary either way.
+        for (let delta = 1; delta < steps; delta += 1) {
+          const forward = foldedSteps + delta
+          if (forward < steps) {
+            const b = userBoundaryBeforeStep(messages, assistantIndexes, forward)
+            if (b !== null) {
+              alignedStep = forward
+              alignedSplit = b
+              break
+            }
+          }
+          const backward = foldedSteps - delta
+          if (backward >= minFolded) {
+            const b = userBoundaryBeforeStep(messages, assistantIndexes, backward)
+            if (b !== null) {
+              alignedStep = backward
+              alignedSplit = b
+              break
+            }
+          }
+        }
+        if (alignedStep !== null && alignedSplit !== null) {
+          foldedSteps = alignedStep
+          splitAt = alignedSplit
+        } else {
+          // Scheme 2: no intermediate user turn exists in this long tool-call chain;
+          // reset all completed turns so no orphaned encrypted reasoning remains.
+          foldedSteps = steps
+          splitAt = fullResetSplitIndex(messages, assistantIndexes)
+        }
+      }
+    }
+  }
+
   if (splitAt === undefined || splitAt <= 0) return null
 
   // Keep system/developer messages in their original positions. DSH uses developer

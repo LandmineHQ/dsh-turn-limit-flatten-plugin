@@ -1,9 +1,9 @@
 {
   "name": "@local/dsh-turn-limit-flatten",
-  "version": "0.7.1",
+  "version": "0.8.0",
   "private": true,
   "type": "module",
-  "description": "DeepSeek Harness plugin that folds older conversation turns into text so provider gateways with a per-conversation model-turn cap keep working.",
+  "description": "DeepSeek Harness plugin that compacts or folds older conversation turns so provider gateways with a per-conversation model-turn cap keep working.",
   "license": "MIT",
   "exports": {
     ".": "./index.js",
@@ -13,6 +13,7 @@
   },
   "files": [
     "index.js",
+    "compact.js",
     "stream.js",
     "flatten.js",
     "retry.js",

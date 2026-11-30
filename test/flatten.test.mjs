@@ -305,3 +305,82 @@ test('recognises the gateway turn-limit failure', () => {
   assert.equal(isTurnLimitFailure({ code: 'INVALID_REQUEST', message: 'bad request: unknown field' }), false)
   assert.equal(isTurnLimitFailure(undefined), false)
 })
+
+test('strips encrypted/redacted reasoning from archive while keeping readable summary (Scheme 1)', () => {
+  const ciphertext = 'gAAAAABpM0Yj' + 'A'.repeat(90)
+  const messages = [
+    { role: 'system', content: [{ type: 'text', text: 'SYS' }] },
+    { role: 'user', content: [{ type: 'text', text: 'start' }] },
+    {
+      role: 'assistant',
+      source: {
+        kind: 'model',
+        replayState: { blocks: [{ type: 'reasoning', thinkingSignature: 'sig-1', redacted: true }, { type: 'text' }] },
+      },
+      content: [
+        { type: 'reasoning', text: ciphertext, summary: [{ text: 'Checked config file' }] },
+        { type: 'text', text: 'answer 1' },
+      ],
+    },
+    { role: 'user', content: [{ type: 'text', text: 'turn 2' }] },
+    {
+      role: 'assistant',
+      content: [
+        { type: 'reasoning', text: ciphertext, redacted: true },
+        { type: 'text', text: 'answer 2' },
+      ],
+    },
+    { role: 'user', content: [{ type: 'text', text: 'turn 3' }] },
+    {
+      role: 'assistant',
+      content: [
+        { type: 'reasoning', text: ciphertext, encrypted_content: ciphertext },
+        { type: 'text', text: 'answer 3' },
+      ],
+    },
+    { role: 'user', content: [{ type: 'text', text: 'NOW' }] },
+  ]
+
+  const plan = planFlatten({ ...lossless, flattenAtSteps: 3, keepRecentSteps: 1 }, messages)
+  assert.notEqual(plan, null)
+  const archive = plan.messages[1].content[0].text
+  assert.doesNotMatch(archive, /gAAAAABpM0Yj/, 'ciphertext is never pasted into user archive text')
+  assert.match(archive, /【思考摘要】Checked config file/, 'readable summary is preserved when available')
+  assert.match(archive, /answer 1/)
+  // Scheme 1: kept tail starts with the triggering user message ("turn 3"), not an orphaned assistant!
+  assert.equal(plan.messages[2].role, 'user')
+  assert.equal(plan.messages[2].content[0].text, 'turn 3')
+  assert.equal(plan.messages[3].role, 'assistant')
+})
+
+test('falls back to full archive reset (Scheme 2) when a single encrypted tool-call chain has no user boundary', () => {
+  const messages = [
+    { role: 'system', content: [{ type: 'text', text: 'SYS' }] },
+    { role: 'user', content: [{ type: 'text', text: 'run long agentic task' }] },
+  ]
+  for (let step = 1; step <= 6; step += 1) {
+    messages.push({
+      role: 'assistant',
+      source: {
+        kind: 'model',
+        replayState: { blocks: [{ type: 'reasoning', thinkingSignature: `enc-sig-${step}` }, { type: 'tool-call' }] },
+      },
+      content: [
+        { type: 'reasoning', text: `gAAAAAB_secret_blob_${'x'.repeat(80)}` },
+        { type: 'tool-call', id: `call_${step}`, name: 'shell', arguments: `{"step":${step}}` },
+      ],
+    })
+    messages.push({ role: 'tool', toolCallId: `call_${step}`, content: [{ type: 'text', text: `out ${step}` }] })
+  }
+  messages.push({ role: 'user', content: [{ type: 'text', text: 'NEXT' }] })
+
+  const plan = planFlatten({ ...lossless, flattenAtSteps: 5, keepRecentSteps: 2 }, messages)
+  assert.notEqual(plan, null)
+  assert.equal(plan.keptSteps, 0, 'falls back to full reset with zero orphaned encrypted assistant turns')
+  assert.equal(plan.foldedSteps, 6)
+  assert.equal(countSteps(plan.messages), 0)
+  assert.equal(plan.messages.at(-1).role, 'user')
+  assert.equal(plan.messages.at(-1).content[0].text, 'NEXT')
+  assert.doesNotMatch(plan.messages[1].content[0].text, /gAAAAAB_secret_blob_/)
+  assert.match(plan.messages[1].content[0].text, /工具结果 call_6：out 6/)
+})

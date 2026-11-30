@@ -1,7 +1,7 @@
 {
   "meta": {
     "title": "Turn-limit fallback",
-    "description": "Regroups older conversation turns into one user message per run before a provider's per-conversation turn cap is reached, keeping every character, image and file handle. Select the providers it may act on below; with none selected it stays inactive. Only the outgoing request is rewritten — the session log is never touched.",
+    "description": "Keeps a conversation below a provider's per-conversation turn cap by folding older turns into labelled user-role text, or, for the providers you tick for remote compact, by asking the gateway's own /responses/compact endpoint. Select the providers it may act on below; with none selected it stays inactive. Only the outgoing request is rewritten — the session log is never touched.",
     "detail": "docs/DETAIL.md"
   }
 }
