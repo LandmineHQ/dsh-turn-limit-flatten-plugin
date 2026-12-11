@@ -14,7 +14,7 @@
         flattenAtSteps: 90
         keepRecentSteps: 12
         retryOnLimitError: true
-        maxTextChars: 4000
-        maxToolChars: 1200
-        maxFlatChars: 400000
+        maxTextChars: 0
+        maxToolChars: 0
+        maxFlatChars: 0
         tracePath: ''

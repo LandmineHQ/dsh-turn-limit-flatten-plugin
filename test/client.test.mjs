@@ -16,6 +16,7 @@ import test from 'node:test'
 function loadClient() {
   const registrations = []
   const dictionaries = []
+  const stateUpdates = []
   let factory
 
   globalThis.window = {
@@ -29,7 +30,12 @@ function loadClient() {
 
   const React = {
     createElement: (type, props, ...children) => ({ type, props: props ?? {}, children }),
-    useState: (initial) => [typeof initial === 'function' ? initial() : initial, () => {}],
+    // Setters record what a control asks for; the harness renders once and does not
+    // re-render, so a test asserts the update a click issues, not its effect.
+    useState: (initial) => {
+      const value = typeof initial === 'function' ? initial() : initial
+      return [value, (next) => { stateUpdates.push(next) }]
+    },
     useEffect: () => {},
     useCallback: (fn) => fn,
     useSyncExternalStore: () => undefined,
@@ -49,6 +55,7 @@ function loadClient() {
     },
     registrations,
     dictionaries,
+    stateUpdates,
     makeContext() {
       return {
         effect(run) {
@@ -236,4 +243,35 @@ test('renders a per-provider remote compact checkbox on folded provider cards an
   claudeToggle.props.onChange()
   await new Promise((resolve) => setTimeout(resolve, 0))
   assert.deepEqual(writes[0], [{ op: 'set', path: ['compactProviders'], value: ['openai-gw', 'claude-gw'] }])
+})
+
+test('offers a manual re-read of the provider list with an icon and a tooltip', async () => {
+  const { harness } = await booted()
+  const block = harness.registrations[0]
+  const t = (key) => harness.dictionaries[0].dictionary.en[key] ?? key
+  const form = {
+    state: { status: 'ready', value: { providers: ['alpha'] }, user: {}, revision: 3, writable: true },
+    mutate: async () => true,
+  }
+  const tree = render({ type: block.component, props: { view: 'page', form, t }, children: [] })
+
+  const refresh = findAll(tree, (node) => node.type === 'button' && node.props?.['data-plugin-refresh'] === 'providers')
+  assert.equal(refresh.length, 1, 'one refresh control sits beside the available providers')
+  const button = refresh[0]
+  assert.equal(button.props.title, t('refreshProviders'), 'the tooltip says when to use it')
+  assert.equal(button.props['aria-label'], t('refreshProviders'), 'the control is named for assistive technology')
+  assert.equal(typeof button.props.onClick, 'function', 'no automatic refresh: the control waits for a click')
+
+  const icons = findAll(button, (node) => node.type === 'svg')
+  assert.equal(icons.length, 1, 'the control is an icon, not a text button')
+  assert.equal(icons[0].props['aria-hidden'], 'true', 'the icon alone would be unlabeled, so it hides')
+
+  // The first read has not answered in this harness, so the control waits for it.
+  assert.equal(button.props.disabled, true)
+
+  button.props.onClick()
+  assert.equal(harness.stateUpdates.length, 1, 'one click asks for exactly one more read')
+  const bump = harness.stateUpdates[0]
+  assert.equal(typeof bump, 'function', 'the click bumps the read revision')
+  assert.equal(bump(4), 5, 'the revision moves forward')
 })

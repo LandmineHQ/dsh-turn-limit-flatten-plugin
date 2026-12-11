@@ -61,6 +61,7 @@ window.__ModuleLoader__.load({
       dragHint: 'Drag into the folded set',
       emptyWarning: 'No provider is selected, so the plugin stays inactive. Fold at least one, or choose every provider.',
       loadingProviders: 'Reading the provider list…',
+      refreshProviders: 'Read the provider list again (after the model configuration changed)',
       providersFailed: 'The provider list could not be read.',
       rowDisabled:
         'The plugin row is not running, so its provider list is unavailable. Switch the row on below, then read the list again.',
@@ -111,6 +112,7 @@ window.__ModuleLoader__.load({
       dragHint: '拖入折叠集合',
       emptyWarning: '未选择任何 provider，插件不会生效。请至少折叠一个，或选择“所有提供方”。',
       loadingProviders: '正在读取提供方列表…',
+      refreshProviders: '重新读取提供方列表（模型配置改动后使用）',
       providersFailed: '无法读取提供方列表。',
       rowDisabled: '该插件行未运行，因此拿不到 provider 列表。请在下方启用该行，然后重新读取。',
       reread: '重新读取',
@@ -237,6 +239,54 @@ window.__ModuleLoader__.load({
       }
     }
 
+    /** @param {boolean} disabled @returns {Record<string, string>} the icon-only refresh control's style. */
+    function iconButtonStyle(disabled) {
+      return {
+        display: 'inline-flex',
+        alignItems: 'center',
+        justifyContent: 'center',
+        width: '18px',
+        height: '18px',
+        padding: '0',
+        border: 'none',
+        borderRadius: '4px',
+        background: 'transparent',
+        color: 'var(--dsw-alias-label-secondary)',
+        lineHeight: 1,
+        cursor: disabled ? 'default' : 'pointer',
+        opacity: disabled ? 0.4 : 1,
+        flex: '0 0 auto',
+      }
+    }
+
+    /** A circular arrow, drawn from the current color so it follows the theme. */
+    function RefreshIcon() {
+      return h(
+        'svg',
+        {
+          width: '13',
+          height: '13',
+          viewBox: '0 0 16 16',
+          fill: 'none',
+          'aria-hidden': 'true',
+          focusable: 'false',
+        },
+        h('path', {
+          d: 'M12.9 8a4.9 4.9 0 1 1-1.44-3.47',
+          stroke: 'currentColor',
+          strokeWidth: '1.6',
+          strokeLinecap: 'round',
+        }),
+        h('path', {
+          d: 'M12.9 2.3v3.1H9.8',
+          stroke: 'currentColor',
+          strokeWidth: '1.6',
+          strokeLinecap: 'round',
+          strokeLinejoin: 'round',
+        }),
+      )
+    }
+
     const gripStyle = {
       color: 'var(--dsw-alias-label-secondary)',
       fontSize: '12px',
@@ -334,14 +384,21 @@ window.__ModuleLoader__.load({
 
     /**
      * Read the provider routes this deployment offers.
-     * @param {number} revision - bump to re-read the directory after the row starts.
+     * @param {number} revision - bump to re-read the directory after the row starts
+     *   or after the model configuration changed.
      * @returns {{ status: string, items: { id: string, name?: string }[], detail?: string }} the directory state.
      */
     function useProviderDirectory(revision) {
       const [state, setState] = React.useState({ status: 'loading', items: [], detail: undefined })
       React.useEffect(() => {
         let cancelled = false
-        setState({ status: 'loading', items: [], detail: undefined })
+        // A re-read keeps the list on screen so the columns do not flash empty while
+        // the route answers; only the first read has nothing to show yet.
+        setState((current) => ({
+          status: current.items.length > 0 ? 'refreshing' : 'loading',
+          items: current.items,
+          detail: undefined,
+        }))
         const load = async () => {
           try {
             const response = await fetch(new URL(PROVIDERS_ROUTE, document.baseURI))
@@ -360,7 +417,8 @@ window.__ModuleLoader__.load({
             if (!cancelled) setState({ status: 'ready', items, detail: undefined })
           } catch (error) {
             const detail = error instanceof Error ? error.message : String(error)
-            if (!cancelled) setState({ status: 'failed', items: [], detail })
+            // A failed re-read keeps what is already listed; the note below reports the failure.
+            if (!cancelled) setState((current) => ({ status: 'failed', items: current.items, detail }))
           }
         }
         load()
@@ -569,7 +627,7 @@ window.__ModuleLoader__.load({
 
       const availableBody =
         availableEntries.length === 0
-          ? h('p', { style: emptyStyle }, t('availableEmpty'))
+          ? h('p', { style: emptyStyle }, directory.status === 'loading' ? t('loadingProviders') : t('availableEmpty'))
           : availableEntries.map((entry) => h(ProviderRow, rowProps(entry, t('add'), () => fold(entry.id), false)))
 
       const foldedBody =
@@ -578,8 +636,7 @@ window.__ModuleLoader__.load({
           : foldedEntries.map((entry) => h(ProviderRow, rowProps(entry, t('remove'), () => unfold(entry.id), true)))
 
       let directoryNote = null
-      if (directory.status === 'loading') directoryNote = h('p', { style: hintStyle }, t('loadingProviders'))
-      else if (directory.status === 'disabled') {
+      if (directory.status === 'disabled') {
         directoryNote = h(
           'div',
           { style: { ...hintStyle, display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' } },
@@ -639,7 +696,24 @@ window.__ModuleLoader__.load({
                 'div',
                 { style: columnHeadStyle },
                 h('span', { style: columnTitleStyle }, t('availableTitle')),
-                h('span', null, `${availableEntries.length} ${t('availableCount')}`),
+                h(
+                  'span',
+                  { style: { display: 'inline-flex', alignItems: 'center', gap: '4px' } },
+                  h('span', null, `${availableEntries.length} ${t('availableCount')}`),
+                  h(
+                    'button',
+                    {
+                      type: 'button',
+                      title: t('refreshProviders'),
+                      'aria-label': t('refreshProviders'),
+                      'data-plugin-refresh': 'providers',
+                      disabled: directory.status === 'loading' || directory.status === 'refreshing',
+                      onClick: () => setDirectoryRevision((value) => value + 1),
+                      style: iconButtonStyle(directory.status === 'loading' || directory.status === 'refreshing'),
+                    },
+                    h(RefreshIcon),
+                  ),
+                ),
               ),
               h(
                 'div',

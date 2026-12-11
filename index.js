@@ -18,8 +18,8 @@ import { appendFile } from 'node:fs/promises'
 
 import z from '@deepseek-ai/schemastery'
 
-import { createCompactFetch, runStreamInContext, usesRemoteCompact } from './compact.js'
-import { APPLIED, streamWithFlatten } from './stream.js'
+import { createCompactFetch, usesRemoteCompact } from './compact.js'
+import { APPLIED, streamWithCompactFallback, streamWithFlatten } from './stream.js'
 import { appliesToProvider, createUpstreamRecovery } from './retry.js'
 
 /** Defaults for fields a hand-written patch may omit. */
@@ -78,7 +78,7 @@ export const Config = z.object({
   keepRecentSteps: z
     .number()
     .default(12)
-    .description('Minimum recent model-output runs kept uncompacted/unfolded; clamped below the threshold.')
+    .description('Desired recent model-output runs kept native; clamped below the threshold. Tool/replay safety may keep fewer or more.')
     .volatile(),
   retryOnLimitError: z
     .boolean()
@@ -218,7 +218,10 @@ export function apply(ctx, config) {
         return next()
       }
       if (usesRemoteCompact(settings, options.provider)) {
-        return runStreamInContext(
+        return streamWithCompactFallback(
+          host,
+          settings,
+          options,
           {
             provider: options.provider,
             model: options.model,
@@ -293,6 +296,10 @@ function trace(ctx, settings, options, plan, trigger) {
     totalSteps: plan.totalSteps,
     keptSteps: plan.keptSteps,
     flatChars: plan.flatChars,
+    boundaryReason: plan.boundaryReason,
+    continuationAdded: plan.continuationAdded,
+    omittedImages: plan.omittedImages,
+    warnings: plan.warnings,
     sent: measure(plan.messages),
     before: measure(options.messages ?? []),
   }
@@ -318,6 +325,8 @@ function traceCompact(ctx, settings, reqCtx, plan, trigger) {
     compactedItems: plan.compactedItems,
     tailItems: plan.tail.length,
     cacheHit: plan.cacheHit,
+    // Present only for a failed attempt, which otherwise leaves no trace at all.
+    ...(typeof plan.error === 'string' ? { error: plan.error } : {}),
   }
   appendFile(target, `${JSON.stringify(record)}\n`).catch((error) => {
     ctx.logger.warn(`turn-limit-flatten: cannot write ${target}: ${error.message}`)

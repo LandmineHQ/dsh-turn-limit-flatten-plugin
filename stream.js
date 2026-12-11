@@ -10,6 +10,7 @@
  * Kept free of Harness imports so the interception logic can be exercised with a
  * fake `llm` service, the way `node:test` does below in `test/stream.test.mjs`.
  */
+import { runStreamInContext } from './compact.js'
 import { isTurnLimitFailure, planFlatten } from './flatten.js'
 
 /**
@@ -19,12 +20,52 @@ import { isTurnLimitFailure, planFlatten } from './flatten.js'
 export const APPLIED = Symbol.for('dsh.turn-limit-flatten.applied')
 
 /** Chunks that carry model-visible content, after which a retry cannot be clean. */
-const VISIBLE_CHUNKS = new Set(['block-start', 'block-end', 'text-delta', 'reasoning-delta', 'tool-call-delta'])
+export const VISIBLE_CHUNKS = new Set(['block-start', 'block-end', 'text-delta', 'reasoning-delta', 'tool-call-delta'])
 
 /** Re-issue the request through the service, marked so this plugin skips it. */
 function reissue(ctx, options, messages) {
   const { messages: _discarded, ...rest } = options
   return ctx.llm.stream({ ...rest, messages, [APPLIED]: true })
+}
+
+/**
+ * The fold options for one host, resolving archived file handles when the service
+ * exposes them.
+ * @param ctx - a context with the `llm` service.
+ * @returns options for `planFlatten`.
+ */
+export function flattenOptionsFor(ctx) {
+  const helpers = {
+    onWarning: (message) => ctx.logger.warn(`turn-limit-flatten: ${message}`),
+  }
+  if (typeof ctx.llm?.fileRequestText === 'function') helpers.fileRequestText = ctx.llm.fileRequestText.bind(ctx.llm)
+  return helpers
+}
+
+/** Budget caps must not silently delete the input native compaction will replace. */
+function flattenSettingsFor(settings, options) {
+  return options.purpose === 'compaction'
+    ? { ...settings, maxTextChars: 0, maxToolChars: 0, maxFlatChars: 0 }
+    : settings
+}
+
+/**
+ * Fold a request as deep as the settings allow and re-issue it. Callers use this
+ * after an attempt they already dispatched came back rejected for the turn cap.
+ *
+ * @param ctx - a context with `logger`, `trace` and the `llm` service.
+ * @param settings - resolved configuration.
+ * @param options - the request to fold.
+ * @param flattenOptions - `fileRequestText`, when available.
+ * @param trigger - how the fold is reported.
+ * @returns true when a folded retry was issued; false when nothing is left to fold.
+ */
+export async function* retryFolded(ctx, settings, options, flattenOptions, trigger) {
+  const plan = planFlatten(flattenSettingsFor(settings, options), options.messages, { ...flattenOptions, force: true })
+  if (plan === null) return false
+  report(ctx, settings, options, plan, trigger)
+  yield* reissue(ctx, options, plan.messages)
+  return true
 }
 
 /**
@@ -38,13 +79,10 @@ function reissue(ctx, options, messages) {
  * @returns the chunks to expose to the caller.
  */
 export function streamWithFlatten(ctx, settings, options, next) {
-  const flattenOptions =
-    typeof ctx.llm?.fileRequestText === 'function'
-      ? { fileRequestText: ctx.llm.fileRequestText.bind(ctx.llm) }
-      : {}
+  const flattenOptions = flattenOptionsFor(ctx)
 
   return (async function* run() {
-    const proactive = planFlatten(settings, options.messages, flattenOptions)
+    const proactive = planFlatten(flattenSettingsFor(settings, options), options.messages, flattenOptions)
     if (proactive !== null) {
       report(ctx, settings, options, proactive, 'threshold')
       yield* reissue(ctx, options, proactive.messages)
@@ -71,8 +109,7 @@ export function streamWithFlatten(ctx, settings, options, next) {
         return
       }
 
-      const forced = visible ? null : planFlatten(settings, options.messages, { ...flattenOptions, force: true })
-      if (forced === null || limitTries >= 1) {
+      if (visible || limitTries >= 1) {
         ctx.logger.warn(
           `turn-limit-flatten: ${options.provider} reported its turn limit; ` +
             (visible ? 'visible output was already delivered' : 'the transcript could not be folded further'),
@@ -81,8 +118,9 @@ export function streamWithFlatten(ctx, settings, options, next) {
         return
       }
       limitTries += 1
-      report(ctx, settings, options, forced, 'turn-limit error')
-      yield* reissue(ctx, options, forced.messages)
+      if (yield* retryFolded(ctx, settings, options, flattenOptions, 'turn-limit error')) return
+      ctx.logger.warn(`turn-limit-flatten: ${options.provider} reported its turn limit; the transcript could not be folded further`)
+      yield finish
       return
     }
   })()
@@ -92,7 +130,54 @@ export function streamWithFlatten(ctx, settings, options, next) {
 function report(ctx, settings, options, plan, trigger) {
   ctx.logger.info(
     `turn-limit-flatten: ${options.provider}/${options.model} ${trigger}: folded ${plan.foldedMessages} messages ` +
-      `(${plan.totalSteps - plan.keptSteps} steps) into ${plan.flatChars} chars, kept ${plan.keptSteps} steps`,
+      `(${plan.totalSteps - plan.keptSteps} steps) into ${plan.flatChars} chars, kept ${plan.keptSteps} steps; ` +
+      `boundary=${plan.boundaryReason}, continuation=${plan.continuationAdded}, omittedImages=${plan.omittedImages}`,
   )
+  for (const warning of plan.warnings ?? []) ctx.logger.warn(`turn-limit-flatten: ${warning}`)
   if (typeof ctx.trace === 'function') ctx.trace(settings, options, plan, trigger)
+}
+
+/**
+ * Run the wire-compaction path for one compact provider, and fold the request when
+ * the gateway still reports its turn cap.
+ *
+ * The fallback is what keeps a compact provider protected. Compaction is a
+ * best-effort rewrite of the outgoing body: a gateway that does not serve
+ * `/responses/compact`, or that rejects the payload, keeps the original request.
+ * Because the fold path is bypassed for compact providers, a failed compaction
+ * would otherwise leave the conversation exactly as unprotected as it was before
+ * the plugin was installed.
+ *
+ * @param ctx - a context with `logger`, `trace` and the `llm` service.
+ * @param settings - resolved configuration.
+ * @param options - the request observed at the waterfall.
+ * @param context - the `llm/stream` metadata the fetch interceptor reads.
+ * @param next - continues to the adapter chain.
+ * @returns the chunks to expose to the caller.
+ */
+export async function* streamWithCompactFallback(ctx, settings, options, context, next) {
+  let finish
+  let visible = false
+  for await (const chunk of runStreamInContext(context, next)) {
+    if (chunk?.type === 'finish') {
+      finish = chunk
+      continue
+    }
+    if (VISIBLE_CHUNKS.has(chunk?.type)) visible = true
+    yield chunk
+  }
+  if (finish === undefined) return
+
+  const reason = finish.reason
+  if (visible || settings.retryOnLimitError === false || reason?.kind !== 'error' || !isTurnLimitFailure(reason.failure)) {
+    yield finish
+    return
+  }
+
+  ctx.logger.warn(
+    `turn-limit-flatten: ${options.provider} still reports its turn limit after wire compaction; folding the request instead`,
+  )
+  if (yield* retryFolded(ctx, settings, options, flattenOptionsFor(ctx), 'compact fallback')) return
+  ctx.logger.warn(`turn-limit-flatten: ${options.provider} reported its turn limit; the transcript could not be folded further`)
+  yield finish
 }

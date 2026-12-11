@@ -15,11 +15,13 @@ provider:
   the wire to call the gateway's own `POST /responses/compact` endpoint, so encrypted
   reasoning and the `compaction` item the gateway returns stay native and opaque.
 - **Encrypted-safe folding** (every other selected provider): older history becomes
-  a clearly labelled user-role text archive, and the kept tail starts at a real
-  `user` turn so no orphaned encrypted reasoning block follows the archive.
+  a clearly labelled user-role archive. The native tail starts only at a closed
+  tool-call boundary; replay-sensitive reasoning also requires a genuine request-input
+  boundary.
 
-Either way the provider sees fewer model turns and the conversation continues with
-its content intact.
+Both strategies aim to lower the model turns in the outgoing request. Folding keeps
+readable source content by default, but changes historical role semantics and cannot
+preserve opaque reasoning as readable text.
 
 - The session log, the transcript in the UI, resume and fork are **unchanged**; only
   the outgoing request is rewritten, and it is rebuilt from the log on every step.
@@ -33,7 +35,7 @@ Requires DSH `^0.2.2-rc.5`.
 From a local checkout: **Plugins** → **Add plugin**, or `plugin_manager`
 `install_bundle` with the package directory.
 
-From Git: install the spec `github:LandmineHQ/dsh-turn-limit-flatten-plugin`.
+From Git: install the spec `github:LandmineHQ/dsh-turn-limit-flatten-plugin#v0.10.0`.
 
 ## Configure
 
@@ -52,6 +54,12 @@ as `compactProviders`. Leave it clear to fold that provider; tick it to use the
 gateway's `/responses/compact` instead. With **Every provider** on, one switch below
 it writes `compactProviders: ["*"]`, which means "remote-compact every selected
 provider" rather than "fold everything".
+
+The **Available providers** heading carries a refresh button. The list is read once
+when the page opens, so a provider added to this deployment afterwards — a new model
+route in the profile, a reloaded adapter — appears only after you press it. There is
+no automatic refresh: the button is the one way to re-read the directory, and it
+leaves the rest of the form, including unsaved edits, untouched.
 
 **In a patch layer:** for example `<DSH_HOME>/profiles/<profile>/cordis.patch.yml`:
 
@@ -79,35 +87,36 @@ the defaults below.
 | `enabled` | `true` | Turn the plugin off without uninstalling. |
 | `providers` | `[]` | Provider ids you select; `*` selects all; empty keeps the plugin inactive. |
 | `compactProviders` | `[]` | Subset of the selected ids that use `/responses/compact` instead of folding; `*` covers every selected provider. Empty folds everything. |
-| `keepReasoning` | `true` | Folding: keep archived plaintext reasoning. Encrypted and redacted blocks are always stripped, keeping their readable `summary`; `false` skips reasoning blocks entirely. |
-| `flattenAtSteps` | `90` | First compaction/fold threshold; the untouched tail stays below it. The interval is `flattenAtSteps - min(keepRecentSteps, flattenAtSteps - 1)`. |
-| `keepRecentSteps` | `12` | Desired minimum native tail kept unfolded and uncompacted; `0` archives every completed turn in one reset. Clamped below the threshold. |
+| `keepReasoning` | `true` | Folding: keep archived plaintext reasoning, including signed plaintext. Opaque, encrypted and redacted blocks contribute only their readable `summary`; `false` skips all reasoning blocks. |
+| `flattenAtSteps` | `90` | Initial compaction/fold threshold. A successful fold keeps the native tail below it; tool and replay safety may move the calculated boundary or require a full reset. |
+| `keepRecentSteps` | `12` | Desired native tail, clamped below the threshold; safety alignment may retain fewer or more steps. `0` permits no native assistant tail at quantized boundaries; the tail can grow between them. |
 | `retryOnLimitError` | `true` | If the gateway reports the cap anyway, compact or fold deeper and retry inside the step. |
 | `retryUpstreamErrors` | `true` | Retry a selected provider's transient upstream failure (`PI_AI_ERROR`) instead of ending the turn. |
 | `upstreamRetries` | `3` | Extra attempts for one upstream failure; `0` disables them. |
 | `upstreamRetryDelayMs` | `1000` | First backoff delay; later attempts double it. |
 | `upstreamRetryMaxDelayMs` | `8000` | Upper bound for one upstream retry delay. |
-| `maxTextChars` | `0` | Folding: characters kept per archived text or reasoning block; `0` keeps everything. |
-| `maxToolChars` | `0` | Folding: characters kept per archived tool result; `0` keeps everything. |
-| `maxFlatChars` | `0` | Folding: total character budget across all archive blocks; `0` keeps everything. |
-| `tracePath` | `''` | Optional JSONL file receiving one statistics line per rewritten request. |
+| `maxTextChars` | `0` | Folding: characters kept per archived text or reasoning block; `0` disables this character cap. |
+| `maxToolChars` | `0` | Folding: characters kept per archived tool-result text block; `0` disables this character cap. |
+| `maxFlatChars` | `0` | Folding: text-character budget across archive segments only; `0` disables this cap. Protected messages and the fixed continuation are excluded. |
+| `tracePath` | `''` | Optional JSONL file receiving one statistics line per rewritten request, including a failed compaction and its error. |
 
 ## How it works
 
 Folding is the default for a selected provider; the section on remote compaction below
-covers the providers you opt into it. Folding happens at **quantized boundaries** so
-that consecutive requests stay nested and a provider can reuse cached prefixes. With
-`S` assistant messages in the request, `T = flattenAtSteps` and `K = keepRecentSteps`:
+covers the providers you opt into it. An initial **quantized boundary** keeps ordinary
+safe prefixes stable. With `S` assistant messages in the request, `T = flattenAtSteps`
+and `K = keepRecentSteps`:
 
 ```text
 Keff   = min(K, T - 1)
 stride = T - Keff
 folded = floor((S - Keff) / stride) * stride
-tail   = S - folded          # always in [Keff, T - 1]
+tail   = S - folded          # initial target in [Keff, T - 1]
 ```
 
-The first `folded` steps are archived as text; the rest keeps its original
-structure. With the defaults (`T = 90`, `K = 12`):
+Tool/replay checks can move that target. With no alignment needed, the first `folded`
+steps are archived and the rest keeps its original structure. With the defaults
+(`T = 90`, `K = 12`):
 
 | Assistant steps in request | Folded | Kept native | Note |
 | ---: | ---: | ---: | --- |
@@ -117,20 +126,45 @@ structure. With the defaults (`T = 90`, `K = 12`):
 | 168 | 156 | 12 | boundary moves, archive rebuilt |
 | 246 | 234 | 12 | and again |
 
-Between boundary moves the archive is byte-identical and the request only grows at
-the end, so earlier content can be reused from a provider prefix cache; a boundary
-move replaces raw history with archive text and is expected to miss the cache once.
-Cache hits and billing remain the provider's decision, not a guarantee of this
-plugin.
+With an unchanged ordinary safe boundary, the archive stays stable and provides a
+prefix-cache reuse opportunity. Parallel calls, out-of-order or delayed results,
+replay-user alignment and full resets can move the boundary; long encrypted tool
+chains do not guarantee an identical prefix at every step. Cache hits and billing
+remain the provider's decision.
 
-`system`/`developer` messages keep their original positions, because DSH records
-dynamic tool additions and removals there. History is therefore archived in
-segments around them, and the character budget is shared across those segments.
+Every native split must have no outstanding tool-call IDs. The planner matches calls
+and results by ID, not by adjacency or count, and chooses the nearest legal cut whose
+tail stays below the threshold. If none exists it tries a full reset. A missing ID,
+duplicate open ID, orphan result or still-unclosed reset boundary makes the planner
+return `null`, log a warning and pass the original request through; folding does not
+repair or invent tool exchanges. Unfinished calls wholly inside the kept native tail
+remain unchanged.
 
-Archived reasoning is filtered by provenance: blocks the provider encrypted or
-redacted are never turned into text, because ciphertext in a text archive is noise
-the model cannot use. Their readable `summary`, when the provider sends one,
-survives as `【思考摘要】`; plaintext reasoning survives as `【思考】`.
+`keepRecentSteps: 0` permits a zero-assistant tail at quantized boundaries, while the
+tail can grow between them; replay-sensitive tool chains may reset earlier for safety.
+
+Signed plaintext is archived as readable `【思考】` text. Opaque, redacted or detected
+ciphertext contributes only a readable `【思考摘要】` when present. For native replay,
+both opaque reasoning and signatures require a request-input boundary:
+`source.kind: 'user'` or a valid source-less request user input. The latter is not
+proof of human
+authorship; producer-injected context is not treated as a human task.
+
+`system`/`developer` messages and every `source.kind: 'compact-checkpoint'` message keep
+their original positions and original objects, outside archive character budgets.
+On a full reset without a trailing request input, the last explicitly human
+`source.kind: 'user'` input batch is also kept in place and outside those budgets.
+The request ends with a neutral instruction to continue from the retained input,
+checkpoints and history; it does not infer task status or issue tool calls. A trailing
+request input already serves that purpose, so no continuation instruction is added.
+
+DSH's native summary calls (`purpose: 'compaction'`) still follow the selected provider
+strategy. On a folding path their three character budgets are forced to `0`, so these
+caps cannot trim source before a durable summary is made. The final source-less
+summary instruction remains the last original object, without an added continuation.
+`keepReasoning` and opaque/unsupported-content handling are unchanged. Selecting
+remote compact may still call the remote endpoint under the existing policy; this
+stage adds no summary model or retrieval engine and changes no session or profile.
 
 ## How remote compact works
 
@@ -164,6 +198,13 @@ without the endpoint, a rejected payload — the original request is sent unchan
 or the gateway's original error is surfaced, with one warning line naming the
 reason.
 
+A compact provider is never left unprotected by that fallback: when the gateway
+still reports its turn cap after a compaction attempt, the plugin folds the request
+instead and re-issues it once inside the same step. The wire rewrite is the first
+choice because it keeps the gateway's own opaque history, but a gateway that does
+not serve `/responses/compact` therefore ends up on the same fold path as any other
+provider.
+
 ## Failures it absorbs
 
 Two failures would otherwise end the turn.
@@ -189,18 +230,32 @@ cancels.
 
 ## What the archive keeps
 
-The fold is a regrouping, not a summary, and it shortens nothing by default:
+The fold regroups source messages without generating a summary. With the default
+character budgets of `0`, it keeps the supported readable source content:
 
-- Every archived message is rendered **in order and in full** — user text, assistant
-  text, `【思考】` plaintext reasoning, complete tool-call arguments and complete tool
-  results. Encrypted reasoning blocks are the one exception: they are stripped, and
-  only their readable `【思考摘要】` summary is kept when the provider sends one.
-- Images travel with the archive as their original `image` content blocks, so pixels
-  survive; the surrounding text marks each one by name, size and media type. Files are
-  rendered with DSH's own stable file handle, exactly as a live request would send them.
-- `maxTextChars`, `maxToolChars` and `maxFlatChars` all default to `0` — keep
-  everything. Setting any of them bounds the archive for a deployment that would
-  otherwise exceed the model's context window.
+- Text, signed or unsigned plaintext reasoning (when `keepReasoning` is on), full
+  tool-call arguments and tool results remain in source order. Both tool calls and
+  results include their call IDs. Opaque/redacted/ciphertext reasoning contributes
+  only a readable summary when present.
+- Archive `content` interleaves multiple text and original image blocks in source
+  order. Images have stable ordinal labels plus available name, dimensions and media
+  type; original references and `offloaded` state are preserved, without resending
+  pixels from offloaded images. Files use DSH's stable file-handle projection.
+  Unsupported block types leave an explicit marker and a warning instead of silently
+  disappearing.
+- Positive `maxTextChars` and `maxToolChars` clip the corresponding readable text.
+  A positive `maxFlatChars` shares its character allowance across archive segments:
+  an image-bearing source message is kept as a whole text/image unit or omitted as
+  a whole, while a text-only unit may be clipped. Omission is explicitly marked;
+  extremely small budgets may hold only part of a notice or no complete notice.
+- Logs and optional trace expose `boundaryReason`, `continuationAdded`,
+  `omittedImages` and `warnings` without transcript content. The omitted-image count
+  remains observable even when the budget cannot fit a complete explanation.
+
+These are character budgets for archived text, not token or whole-request limits:
+protected messages, retained task input, native tails, the fixed continuation and
+image cost are outside them. Preserving readable text does not preserve native role
+semantics or opaque provider state, so folding is not an absolute lossless transform.
 
 ## Limits
 
@@ -208,21 +263,21 @@ The fold is a regrouping, not a summary, and it shortens nothing by default:
   run. The archive opens by stating that it is historical reference, not a new request,
   and that tool output is untrusted data — but text cannot fully restore the original
   role trust boundary.
-- Because the archive is verbatim, it grows with the session: it holds roughly the
-  whole transcript minus the kept tail. The turn cap is avoided; the model's context
-  window is the remaining bound.
+- With zero character caps, readable archived history grows with the session. Folding
+  targets turn-count pressure; the model's context window remains a separate limit.
 - Remote compaction depends on the gateway serving `POST /responses/compact` for the
   same origin and path prefix, accepting the request's items after the
   `configuration_update` ones are removed. A gateway that does not serve it falls
-  back to the unmodified request.
+  back to the unmodified request, and the fold retry then covers the session.
 - The compacted prefix is the provider's opaque output. The plugin can neither read
   nor edit it, and each compacted boundary move costs one provider call; whether that
   call is billed, cached or rate-limited is the provider's decision.
 - The interception parses the outgoing body once per request it intercepts, so the
   cost scales with request size, and a body that is not JSON is forwarded unchanged.
-- When the kept tail holds encrypted reasoning, the fold boundary must land on a real
-  `user` turn, or on a full reset when a single tool-call chain has none. The native
-  tail can therefore end up shorter than `keepRecentSteps`.
+- The native tail may be shorter or longer than `keepRecentSteps` after tool/replay
+  alignment, while staying below the threshold on a successful plan. Unsafe or
+  malformed tool history is warned about and passed through, so folding cannot
+  guarantee recovery for every input transcript.
 - The retry path for the turn cap only fires before any visible output; once text,
   reasoning or a tool call has streamed, the failure is surfaced unchanged. A retry
   re-enters the `llm` service, so the waterfall runs twice and the provider route is
@@ -236,16 +291,17 @@ is running leaves that session blocked again on its next request.
 ## Tests
 
 ```bash
-node test/flatten.test.mjs   # boundaries, ordering, budget, attachments, encrypted reasoning, error matching
-node test/compact.test.mjs   # /responses/compact planning, interception, caching, error paths
-node test/stream.test.mjs    # interception, retry rules, provider selection
-node test/client.test.mjs    # settings card, remote-compact checkbox, detail document
-node test/config.test.mjs    # schema defaults and volatile fields
-node test/retry.test.mjs     # upstream failure classification and backoff
-node test/package.test.mjs   # the packed file list covers every imported module
+node test/flatten.test.mjs     # boundaries, ordering, budget, attachments, encrypted reasoning, error matching
+node test/reliability.test.mjs # tool IDs, input provenance, continuation, checkpoints, ordered images and trimming
+node test/compact.test.mjs     # /responses/compact planning, interception, caching, error paths
+node test/stream.test.mjs      # interception, retry rules, native compaction input preservation
+node test/client.test.mjs      # settings card, remote-compact checkbox, detail document
+node test/config.test.mjs      # schema defaults and volatile fields
+node test/retry.test.mjs       # upstream failure classification and backoff
+node test/package.test.mjs     # the packed file list covers every imported module
 ```
 
-`node --test test/` runs the whole set.
+`node --test --test-isolation=none test/*.test.mjs` runs the whole set in one process.
 
 ## License
 

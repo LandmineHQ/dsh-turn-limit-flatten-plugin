@@ -315,3 +315,37 @@ test('falls back to sending original request when /responses/compact fails', asy
   assert.deepEqual(urls, ['https://api.openai.com/v1/responses/compact', 'https://api.openai.com/v1/responses'])
   assert.equal(warnings.length, 1)
 })
+
+test('records a failed compaction in the trace so a silent fallback is observable', async () => {
+  const traces = []
+  const compactFetch = createCompactFetch({
+    logger: { info() {}, warn() {} },
+    trace: (settings, ctx, plan, trigger) => traces.push({ trigger, plan }),
+    baseFetch: async (url) => {
+      if (String(url).endsWith('/responses/compact')) return new Response('Not Found', { status: 404 })
+      return Response.json({ id: 'resp_fallback' })
+    },
+  })
+
+  const ctx = {
+    provider: 'openai',
+    model: 'gpt-6.2-astra',
+    settings: { compactProviders: ['openai'], flattenAtSteps: 3, keepRecentSteps: 1, retryOnLimitError: true },
+  }
+  for await (const chunk of runStreamInContext(ctx, async function* () {
+    const res = await compactFetch('https://api.openai.com/v1/responses', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ model: 'gpt-6.2-astra', input: responsesInput(4) }),
+    })
+    yield await res.json()
+  })) {
+    assert.equal(chunk.id, 'resp_fallback', 'the original request is still sent')
+  }
+
+  assert.equal(traces.length, 1, 'exactly one record for the failed attempt')
+  assert.equal(traces[0].trigger, 'compact-failed')
+  assert.match(traces[0].plan.error, /404/)
+  assert.equal(traces[0].plan.compactedItems, 0)
+  assert.equal(traces[0].plan.totalRuns, 4, 'the plan that was attempted is recorded too')
+})

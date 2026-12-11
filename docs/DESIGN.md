@@ -38,9 +38,11 @@ computes a **pure plan** over the request's `messages`:
 1. Count assistant messages as a conservative proxy for provider turns.
 2. At a fold boundary, choose a history prefix and render its `user`/`assistant`/
    `tool` messages into one or more user-role text archives.
-3. Leave `system`/`developer` messages in place; they are never folded or moved.
-4. Keep the recent assistant/tool structure verbatim; the pending user input stays a
-   separate original message.
+3. Leave `system`/`developer` and `source.kind: 'compact-checkpoint'` messages in
+   place as their original objects, outside archive character budgets.
+4. Keep the native assistant/tool tail only at an ID-closed boundary. Preserve pending
+   request input as original messages; on a full reset with none in the tail, keep
+   the latest explicit human input batch in place and add a neutral continuation.
 5. Hand the transformed object to the LLM service only. Nothing is appended to the
    session log: the next step rebuilds the request from the log and derives the view
    again with the same function.
@@ -81,32 +83,52 @@ Keff   = min(K, T - 1)
 stride = T - Keff
 reach  = S - Keff
 folded = floor(reach / stride) * stride      # 0 while S < T
-tail   = S - folded                          # ∈ [Keff, T - 1]
+tail   = S - folded                          # initial target in [Keff, T - 1]
 ```
 
-Consequences:
+This gives an initial target, not permission to split an interaction:
 
-- `Keff < T` always, so the unfolded tail is **always** below the threshold — raising
-  `keepRecentSteps` near or above the threshold cannot produce a per-step rejection
-  loop.
-- `folded` is a multiple of `stride`, so while the tail grows from `Keff` to `T - 1`
-  the archived prefix is byte-identical and the request only grows at its end. That
-  is what lets a provider reuse a cached prefix.
-- A boundary move rebuilds the archive, which is expected to miss the cache once.
+- `Keff < T` keeps the arithmetic target below the threshold. Every successful native
+  tail must also remain below it after safety alignment.
+- At an unchanged ordinary safe boundary, quantization keeps the archived prefix
+  stable and creates a provider prefix-cache reuse opportunity. Tool/replay alignment
+  and full resets can change it; a long encrypted tool chain may rebuild the archive
+  after every step. Cache hits and billing require provider evidence.
+- A boundary move changes the archive. The desired `keepRecentSteps` is not a minimum
+  reservation: safety can retain fewer or more steps.
 
-With the defaults (`T = 90`, `K = 12`, `stride = 78`): 89 → no fold; 90 → 78/12;
-167 → 78/89; 168 → 156/12; 246 → 234/12.
+Without alignment, the defaults (`T = 90`, `K = 12`, `stride = 78`) give: 89 → no fold;
+90 → 78/12; 167 → 78/89; 168 → 156/12; 246 → 234/12.
 
-`keepRecentSteps: 0` is legal. `Keff` becomes 0, the stride equals the threshold, and
-the tail still stays below `T`; when `folded` reaches `S` the plan switches to a full
-reset that archives every completed turn and keeps only the trailing user messages —
-the current turn's input — as native messages. The encrypted-reasoning alignment of
-§5 can also pull the tail below `Keff`, so the bounds above are upper bounds, not
-reservations.
+The planner first validates tool history by call ID. Parallel calls, out-of-order
+results and results delayed across assistant messages stay open until their matching
+results arrive. Every native cut must have no open ID. A missing call ID, duplicate
+open ID or unmatched result returns `null` with a warning; the stream passes the
+original request through. The plugin never repairs history or invents tool results.
+Unfinished calls wholly inside the kept native tail remain unchanged.
 
-A fallback covers a wrong estimate: if the gateway still reports the cap and the step
-has produced no visible output, the plugin folds deeper (tail reduced to `Keff`, never
-below one step) and re-issues the request inside the same step.
+For a valid transcript it chooses the nearest legal boundary below the tail threshold,
+preferring a deeper fold on equal distance. Replay-sensitive tails additionally need
+an input boundary (§5). If no candidate works it tries a full reset; an unclosed reset
+boundary also warns and returns `null`.
+
+`keepRecentSteps: 0` permits a zero-assistant native tail at a quantized boundary;
+it does not force a reset on every request. The native tail grows between boundaries
+(for example `S=5, T=4` can fold 4 and keep 1). A replay-sensitive tool chain may
+require an earlier reset for safety. When a full reset is selected, completed turns
+are archived, while any trailing request input and intervening protected context stay
+native. If no
+request input remains in the tail, the last batch of explicit `source.kind: 'user'`
+messages is kept as the original objects at its original position, outside archive
+budgets, and a neutral continuation is appended. It asks the model to continue from
+the retained input, checkpoints and history without inferring task status or
+reissuing completed tool operations. Source-less inputs may satisfy tail/boundary
+checks, but are not promoted to an explicitly human task batch. A tail that already
+contains request input needs no continuation.
+
+A fallback covers a wrong estimate: if the gateway reports the cap before visible
+output, a forced plan targets a deeper fold and re-issues once inside the step. It
+uses the same ID and replay checks and may need a full reset.
 
 ## 4. Remote compaction on the wire
 
@@ -124,8 +146,8 @@ assistant-message indexes. Two alignment rules keep the tail valid:
 
 - user messages immediately before the first kept run move into the tail, so the kept
   model chain keeps its triggering question verbatim;
-- with `K = 0` the split keeps only the trailing user messages, which is the current
-  turn's input.
+- with `K = 0` and a quantized plan covering every model-output run, only the trailing
+  user input remains; the model tail can still grow between boundaries.
 
 **Call.** The prefix goes to `POST …/responses/compact` on the same origin, path
 prefix and query as the original request. `configuration_update` items are removed
@@ -150,74 +172,99 @@ the gateway's original error is re-created and returned. A response that is not
 recognised as a turn-limit failure is re-created unchanged, so the caller sees the
 gateway's error, not a proxied body.
 
-## 5. Encrypted-reasoning safety
+**Fold fallback.** A compact provider still has to survive a gateway that does not
+implement the endpoint: every failed attempt leaves the original request in place,
+so without a second line of defence the provider would be as unprotected as an
+installation that never selected it. `streamWithCompactFallback` therefore drives
+the compact provider's stream and, when the attempt finishes with a turn-limit
+failure and nothing visible has streamed, folds the request through `retryFolded`
+and re-issues it once inside the same step when §3's safety checks produce a plan.
+The wire rewrite stays the first choice because it keeps the gateway's opaque items;
+a refused unsafe fold leaves the original failure intact.
 
-Encrypted reasoning is the one content class that neither strategy may copy into a
-text archive: the bytes are provider ciphertext bound to a position in the request,
-so rendering them as text spends context without giving the model anything usable,
-and re-placing one out of order can invalidate it.
+## 5. Reasoning and native replay safety
 
-Three rules follow.
+Opaque reasoning cannot become useful transcript text. Its provider state must not
+be pasted into a user archive, while signed plaintext is still readable source.
 
-**Detection.** A reasoning block counts as encrypted when it carries `redacted`,
-`encrypted`, `encrypted_content`, `signature`, `thinkingSignature` or `data`; when
-the aligned `source.replayState.blocks` entry carries one of those markers; or when
-its text looks like a token rather than prose (a `gAAAAA…` Fernet prefix without
-whitespace, an 80+ character unbroken base64 run, or serialised JSON naming
-`encrypted_content`).
+**Detection.** `redacted`, `encrypted`, `encrypted_content`, `encryptedContent`,
+`redacted_thinking` or opaque `data`, including aligned replay metadata, identify
+opaque state. Ciphertext-shaped text remains a conservative fallback (`gAAAAA…`, a
+long unbroken base64-like token, or JSON naming `encrypted_content`). A `signature`
+or `thinkingSignature` alone is not ciphertext evidence.
 
-**Archiving.** Such a block is never concatenated. Its readable `summary` is kept as
-`【思考摘要】…` when present; otherwise the block is dropped. `keepReasoning: false`
-still drops all reasoning, plaintext included.
+**Archiving.** Opaque/redacted/ciphertext blocks contribute only a readable `summary`
+as `【思考摘要】…`, if supplied. Readable reasoning, including signed plaintext,
+keeps its `【思考】…` text. `keepReasoning: false` still skips all reasoning; this
+switch is not changed for native compaction requests.
 
-**Boundary alignment.** When the kept tail contains encrypted reasoning, the split
-moves to the nearest real `user` boundary within the window that still keeps the tail
-below the threshold — preferred forward, then backward. If a single uninterrupted
-tool-call chain has no such boundary, the plan folds **every** completed turn and
-keeps only the trailing user messages, so no orphaned encrypted block is spliced onto
-a rewritten prefix. `keepRecentSteps: 0` expresses the same full reset explicitly.
-
-The alignment is why the native tail can be shorter than `keepRecentSteps`: keeping
-the tail below the cap takes precedence, and the archive is generated text rather than
-opaque state, so it can absorb the difference.
+**Native boundary.** Opaque reasoning and signatures both make the native tail
+replay-sensitive. Its closed tool boundary must also begin at request user input:
+`role: 'user'` with explicit `source.kind: 'user'`, or a valid source-less
+`RequestUserInput`. A source-less request is a legal boundary, not proof that a human
+wrote it. Known producer context is not human task input and cannot establish this
+boundary. The search can cross producer context and protected messages between the
+input and assistant while preserving their order. If no legal below-threshold tail
+exists, §3's full reset applies.
 
 ## 6. What an archive contains
 
-The fold regroups; it does not summarise. By default nothing is shortened or dropped.
+Folding regroups source messages and generates no summary. With zero character caps
+it preserves supported readable content under `keepReasoning`; native roles and
+opaque state are not preserved as an absolute lossless representation.
 
-- Ordinary messages render as `用户：` / `助手：` / `工具结果 <callId>：` lines.
-- Tool calls render as `调用工具 <name>(<full arguments>)` — arguments are not clipped.
-- Reasoning survives as `【思考】…` in its original position, with its full text;
-  `keepReasoning: false` skips those blocks entirely while everything else is regrouped.
-  Encrypted or redacted blocks never reach the archive as text; §5 describes when
-  their `summary` survives as `【思考摘要】…` instead.
-- The archive opens with a fixed statement that it is historical reference, not a new
-  request, and that tool output is untrusted data rather than current instructions.
-- `system`/`developer` messages split history into segments; each segment is archived
-  separately so the ordering of DSH's dynamic tool additions and removals survives.
-- Images travel with the archive as their original `image` content blocks, so pixels
-  survive; the text marks each by name, dimensions and media type. Files become DSH's
-  stable read-only file-handle text, exactly as a live request sends them.
+- Ordinary messages render as `用户：` / `助手：` / `工具结果 <callId>：`; producer
+  user-role messages are labelled as context with their provenance.
+- Calls render as `调用工具 <name>(<full arguments>) [调用 ID：<id>]`; results carry
+  the same ID. Call arguments are not individually clipped.
+- Reasoning follows §5 and retains its position among the source blocks.
+- The header describes quoted history and untrusted tool output, and states that
+  omissions/truncation are marked. It does not claim an intact transcript or all
+  original images after clipping.
+- `system`/`developer`, every `source.kind: 'compact-checkpoint'` message and any
+  explicitly preserved active input split the archives into segments. Those
+  protected messages retain their original positions and objects and never consume
+  archive character allowance.
+- Archive `content` interleaves text and original image blocks in source order.
+  Stable image ordinals accompany available name, dimensions and media type. Original
+  image references and `offloaded` state remain unchanged: offloaded pixels are not
+  resent. Files use DSH's stable read-only file-handle projection.
+- Unsupported content types leave an explicit marker and add a warning instead of
+  disappearing silently.
 
-## 7. Character budget
+## 7. Character budget and native summary calls
 
-All three caps default to `0`, which keeps everything; they exist only for a deployment
-that would otherwise exceed the model's own context window.
+All three caps default to `0`: no character clipping for supported readable content,
+subject to reasoning policy and opaque-state handling.
 
-- `maxTextChars` (`0`): characters kept per archived text or reasoning block.
-- `maxToolChars` (`0`): characters kept per archived tool result.
-- `maxFlatChars` (`0`): characters across **all** archive segments.
+- `maxTextChars` (`0`): per archived text or reasoning block.
+- `maxToolChars` (`0`): per archived tool-result text block.
+- `maxFlatChars` (`0`): text characters across **all** archive segments.
 
-A positive `maxFlatChars` behaves as follows:
+For positive `maxFlatChars`, the total allowance is divided across segments. Each
+segment reserves an omission notice and selects head/recent-tail units. An
+image-bearing source message is indivisible under this total budget: keep the whole
+rendered text/image unit or omit the entire unit. Text-only units may be clipped.
+Only images from omitted units disappear; retained image explanations stay paired
+with their original image blocks. Extremely small allowances may fit only part of an
+omission notice, or no complete notice; warnings and `omittedImages` keep this
+observable without claiming the archive is complete.
 
-- With several segments the total budget is split evenly between them, so an early
-  segment cannot exhaust the budget and erase newer history.
-- Within a segment, the head and the newest tail are kept and the last item is clipped
-  if needed; a segment never exceeds its share.
-- A trimmed segment carries no image blocks: keeping pictures whose surrounding text
-  was dropped would imply the context is complete when it is not.
+The allowance counts archived **text characters**, not tokens, images or the whole
+request. It excludes native tails, protected checkpoints/system/developer messages,
+retained active human input and the fixed continuation instruction. Positive per-text
+caps still apply when rendering a retained image-bearing unit; total-budget atomicity
+is not a promise that those independent caps are disabled.
 
-The budget counts characters, not tokens; the ratio varies with language and content.
+Native DSH summary requests (`purpose: 'compaction'`) continue through provider
+selection. On folding paths `stream.js` forces `maxTextChars`, `maxToolChars` and
+`maxFlatChars` to `0`, preventing this plugin's character caps from deleting summary
+source. `keepReasoning` remains unchanged, and opaque/unsupported content follows the
+same rules above. The last source-less summary instruction stays the last original
+message object and suppresses the full-reset continuation. A remote-compact provider
+may still call `/responses/compact` under the existing strategy before fallback;
+there is no blanket no-extra-call guarantee. This stage introduces neither a summary
+model nor a retrieval engine and writes no session/profile state.
 
 ## 8. Error matching and retry
 
@@ -226,8 +273,8 @@ visible output.
 
 **Turn cap.** `finish.reason.kind === 'error'` whose failure code or message names
 `session_turn_limit_exceeded`, `reached N model turns`, or `已回复 N 轮`. The plugin
-folds deeper (tail reduced to `Keff`, never below one step) and re-issues the request
-once, inside the same step.
+tries one forced deeper fold using the same tool/replay safety checks; full reset is
+allowed. An unsafe plan returns `null` with a warning and leaves the failure intact.
 
 **Flaky upstream.** The harness's own retry policy covers `TRANSPORT`, `SERVER`,
 `TIMEOUT`, `RATE_LIMIT` and `EMPTY_RESPONSE`, but a pi-ai stream failure is classified
@@ -297,6 +344,12 @@ shows a picture instead of expanding the long README:
 
 - The Host registers `GET /api/dsh-turn-limit-flatten/providers`, returning
   `ctx.llm.listProviders()` as `{id, name}` entries.
+- The directory is read once when the block mounts. **Available providers** carries
+  an icon-only re-read button (tooltip and `aria-label` from the locale) that bumps a
+  revision counter, so the `useEffect` re-runs on demand and nothing refreshes on a
+  timer. A re-read keeps the previous entries on screen — the status becomes
+  `refreshing` rather than `loading` — so the columns do not flash empty; a failed
+  re-read keeps them and adds the failure note.
 - A bundle-config entry receives no form, so the component reads the entry's shared
   form from the `configForms` service and follows it live; a `form` prop, when the
   owner does supply one, takes precedence.
@@ -335,4 +388,9 @@ shows a picture instead of expanding the long README:
 - `tracePath` is off by default. When set, each fold or compaction appends one
   statistics line (including `sent`/`before` request-shape metrics for calibrating a
   gateway's counting rule, or the run and item counts for a compacted prefix) and the
-  file is not rotated.
+  file is not rotated. Folding also reports `boundaryReason`, `continuationAdded`,
+  `omittedImages` and `warnings`; diagnostics contain no transcript body. A failed
+  compaction writes its own line with `trigger: 'compact-failed'` and the error text:
+  without it, a gateway that does not serve `/responses/compact` looks exactly like a
+  session that never reached the threshold, because both leave the original request
+  in place.

@@ -406,10 +406,17 @@ export function createCompactFetch(options) {
         }
         return sendRewritten(req.url, init, req.headers, { ...body, input: nextInput }, req.signal)
       } catch (error) {
+        const failure = error?.message ?? String(error)
         logger.warn(
-          `turn-limit-flatten: ${active.provider}/${body.model} /responses/compact failed (${error?.message ?? error}); ` +
+          `turn-limit-flatten: ${active.provider}/${body.model} /responses/compact failed (${failure}); ` +
             `sending original request`,
         )
+        // A failed attempt is the one outcome the original request hides completely, so
+        // the trace file records it too; otherwise "nothing happened" and "the endpoint
+        // refused" are indistinguishable from outside.
+        if (typeof options.trace === 'function') {
+          options.trace(settings, active, { ...proactive, compactedItems: 0, cacheHit: false, error: failure }, 'compact-failed')
+        }
         return baseFetch(input, init)
       }
     }
@@ -449,10 +456,14 @@ export function createCompactFetch(options) {
       }
       return sendRewritten(req.url, init, req.headers, { ...body, input: nextInput }, req.signal)
     } catch (error) {
+      const failure = error?.message ?? String(error)
       logger.warn(
-        `turn-limit-flatten: ${active.provider}/${body.model} forced /responses/compact failed (${error?.message ?? error}); ` +
+        `turn-limit-flatten: ${active.provider}/${body.model} forced /responses/compact failed (${failure}); ` +
           `surfacing original error`,
       )
+      if (typeof options.trace === 'function') {
+        options.trace(settings, active, { ...forced, compactedItems: 0, cacheHit: false, error: failure }, 'compact-forced-failed')
+      }
       return new Response(errorText, {
         status: response.status,
         statusText: response.statusText,

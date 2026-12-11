@@ -53,6 +53,13 @@ test('the live field list matches the documented defaults', () => {
   }
 })
 
+test('the install patch does not silently enable archive clipping', () => {
+  const patch = readFileSync(new URL('../cordis.patch.yml', import.meta.url), 'utf8')
+  for (const field of ['maxTextChars', 'maxToolChars', 'maxFlatChars']) {
+    assert.match(patch, new RegExp(`^\\s+${field}: 0\\s*$`, 'm'), `${field} defaults to no clipping when installed`)
+  }
+})
+
 test('the provider directory route declares the fields ConnectionFetchRoute requires', () => {
   const start = source.indexOf('connection.fetch.register({')
   assert.notEqual(start, -1, 'the plugin registers a fetch route')

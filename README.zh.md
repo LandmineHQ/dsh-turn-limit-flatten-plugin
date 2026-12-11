@@ -7,9 +7,9 @@
 本插件按 provider 分别采用两种方式把请求保持在阈值以内：
 
 - **远程 compact**（`compactProviders`）：在 HTTP 请求层改写，改为调用网关自身的 `POST /responses/compact`，加密推理与 `compaction` 项因此保持原生且不可解析。
-- **加密安全的折叠**（其余被选中的 provider）：较早历史折叠成一条带明确标记的用户角色文本归档，保留尾部从真实的 `user` 轮次起算，避免加密推理块被拼接在归档消息之后。
+- **加密安全的折叠**（其余被选中的 provider）：较早历史整理成带明确标记的用户角色归档。原生尾部只从工具调用 ID 已闭合的位置开始；含回放敏感推理时，还必须对齐真实请求输入边界。
 
-两种方式都让网关看到的模型轮数大幅下降，会话带着原有内容继续运行。
+两种策略都以降低出站请求的模型轮数为目标。折叠默认保留可读原文，但会改变历史角色语义，也不能把不透明推理状态保留成可读文本。
 
 - 会话日志、界面记录、续接与分叉**均不改变**；只有发往 provider 的请求被改写，且每一步都从日志重新构建。
 - 插件**不内置任何 provider**：由使用者选择它作用于哪些 provider，以及其中哪些使用远程 compact；未选择时插件不生效。
@@ -20,7 +20,7 @@
 
 本地目录：在 **Plugins** → **Add plugin** 中选择该目录，或用 `plugin_manager` 的 `install_bundle` 指定包路径。
 
-从 Git 安装：使用规格 `github:LandmineHQ/dsh-turn-limit-flatten-plugin`。
+从 Git 安装：使用规格 `github:LandmineHQ/dsh-turn-limit-flatten-plugin#v0.10.0`。
 
 ## 配置
 
@@ -29,6 +29,8 @@ bundle 出厂即 `providers: []` 与 `compactProviders: []`，因此安装后默
 **在应用里**：打开 **Plugins** → 该 bundle 的页面 → 行的配置入口。卡片会列出本部署已注册的 provider 路由：把 provider 拖进**折叠集合**（或点**添加**），拖回左侧（或点**移除**）即可恢复为不处理；勾选**所有提供方**写入 `*`，然后点 **保存**。列表里暂时没有的 id 可在“额外 provider id”里填写。拖拽只是增强，每个动作都有对应按钮。
 
 **折叠集合**中的每一行都带一个**远程 compact** 复选框，勾选即立即写入 `compactProviders`：不勾选时折叠该 provider，勾选后改用网关的 `/responses/compact`。开启**所有提供方**后，其下方另有一个开关写入 `compactProviders: ["*"]`，含义是“对所有被选中的 provider 启用远程 compact”，而不是“全部折叠”。
+
+**可用的提供方**标题右侧有一个刷新按钮。列表只在页面打开时读取一次，因此之后在本部署中新增的 provider（profile 里新增的模型路由、重新加载的 adapter）需要在按下该按钮之后才会出现。这里没有自动刷新：该按钮是重新读取 provider 目录的唯一入口，且不会影响表单其余部分，包括尚未保存的改动。
 
 **写在配置层**：例如 `<DSH_HOME>/profiles/<profile>/cordis.patch.yml`：
 
@@ -55,31 +57,31 @@ bundle 出厂即 `providers: []` 与 `compactProviders: []`，因此安装后默
 | `enabled` | `true` | 临时停用但保留安装 |
 | `providers` | `[]` | 使用者选择的 provider；`*` 表示全部；空表示不生效 |
 | `compactProviders` | `[]` | 所选 id 中改用 `/responses/compact` 的子集；`*` 表示所有被选中的 provider。为空则全部折叠 |
-| `keepReasoning` | `true` | 折叠时保留归档中的明文推理。加密与脱敏推理块始终剥离，仅保留其可读的 `summary`；设为 `false` 则整体跳过推理块 |
-| `flattenAtSteps` | `90` | 首次 compact 或折叠阈值，未处理的尾部保持在其之下；间隔为 `flattenAtSteps - min(keepRecentSteps, flattenAtSteps - 1)` |
-| `keepRecentSteps` | `12` | 期望保留的近期原生尾部下限，会被夹到阈值以内；设为 `0` 表示一次性归档全部已完成轮次 |
+| `keepReasoning` | `true` | 折叠时保留包括签名明文在内的可读推理；不透明、加密与脱敏块仅保留可读 `summary`；`false` 跳过全部推理块 |
+| `flattenAtSteps` | `90` | 首次 compact 或折叠阈值；成功折叠后的原生尾部低于该值，工具配对与回放安全检查可能移动边界或要求全量重置 |
+| `keepRecentSteps` | `12` | 期望原生尾部，夹到阈值以内；安全对齐后可更短或更长；`0` 允许量化边界处无原生 assistant 尾部，边界间仍可增长 |
 | `retryOnLimitError` | `true` | 网关仍报上限时，在同一步内 compact 或折叠更深并重试 |
 | `retryUpstreamErrors` | `true` | 对选中 provider 的一过性上游故障（`PI_AI_ERROR`）自动重试，而不是结束本轮 |
 | `upstreamRetries` | `3` | 单次上游故障的额外尝试次数；`0` 表示不重试 |
 | `upstreamRetryDelayMs` | `1000` | 首次重试的基础退避时间，之后逐次翻倍 |
 | `upstreamRetryMaxDelayMs` | `8000` | 单次重试延迟上限 |
-| `maxTextChars` | `0` | 折叠时每条归档文本或思考的字符上限；`0` 表示完整保留 |
-| `maxToolChars` | `0` | 折叠时每条归档工具结果的字符上限；`0` 表示完整保留 |
-| `maxFlatChars` | `0` | 折叠时所有归档块的字符总预算；`0` 表示完整保留 |
-| `tracePath` | `''` | 可选 JSONL，每次改写请求记一行统计 |
+| `maxTextChars` | `0` | 每个归档文本或推理块的字符上限；`0` 关闭该字符上限 |
+| `maxToolChars` | `0` | 每个归档工具结果文本块的字符上限；`0` 关闭该字符上限 |
+| `maxFlatChars` | `0` | 仅归档段文本的字符总预算；`0` 关闭该上限；不计受保护消息或固定继续说明 |
+| `tracePath` | `''` | 可选 JSONL，每次改写请求记一行统计；compact 失败时也会记一行并带上错误 |
 
 ## 工作原理
 
-对选中的 provider 而言，折叠是默认方式；远程 compact 的 provider 见下一节。折叠发生在**量化边界**上，使连续请求保持嵌套、便于提供方复用缓存前缀。设请求中有 `S` 条 assistant 消息，`T = flattenAtSteps`，`K = keepRecentSteps`：
+对选中的 provider 而言，折叠是默认方式；远程 compact 的 provider 见下一节。折叠先计算**量化边界**，让普通安全边界下的归档前缀保持稳定。设请求中有 `S` 条 assistant 消息，`T = flattenAtSteps`，`K = keepRecentSteps`：
 
 ```text
 Keff   = min(K, T - 1)
 stride = T - Keff
 folded = floor((S - Keff) / stride) * stride
-tail   = S - folded          # 始终落在 [Keff, T - 1]
+tail   = S - folded          # 初始目标落在 [Keff, T - 1]
 ```
 
-前 `folded` 步被归档为文本，其余保留原始结构。默认值（`T = 90`、`K = 12`）下：
+工具配对与回放检查可能移动该目标。无需安全对齐时，前 `folded` 步被归档，其余保留原始结构。默认值（`T = 90`、`K = 12`）下：
 
 | 请求中的 assistant 步数 | 被折叠 | 保留原生结构 | 说明 |
 | ---: | ---: | ---: | --- |
@@ -89,11 +91,17 @@ tail   = S - folded          # 始终落在 [Keff, T - 1]
 | 168 | 156 | 12 | 边界移动，重建归档 |
 | 246 | 234 | 12 | 再次移动 |
 
-同一折叠边界内归档逐字节不变、请求只在末尾增长，因此前缀可被提供方的缓存复用；边界移动会用归档文本替换原始历史，预期产生一次缓存未命中。缓存命中与计费由提供方决定，本插件不作保证。
+普通安全边界不变时，归档前缀保持稳定，为提供方复用缓存提供机会。平行调用、乱序或跨 assistant 延迟返回的结果、回放输入对齐与全量重置都可能移动切分点；长加密工具链尤其不保证每一步前缀相同。缓存命中与计费由提供方决定。
 
-`system`/`developer` 消息保持原位置，因为 DSH 在其中记录动态工具增删。历史因此按这些消息分段归档，字符预算在各段之间共享。
+所有原生切分都要求工具调用 ID 闭合。计划器按 ID 匹配调用与结果，不按相邻关系或数量推断，选择仍能让尾部低于阈值的最近合法位置；找不到时尝试全量重置。缺失 ID、重复的未闭合 ID、孤立结果或全量重置处仍有未闭合调用时，安全返回 `null`、警告并透传原请求，不修复或虚构工具交互。全部位于保留原生尾部内的未完成调用仍可原样保留。
 
-归档中的推理按来源区分处理：provider 加密或脱敏的推理块不会转成文本，因为密文对模型没有可用信息。这类块在 provider 给出可读 `summary` 时以 `【思考摘要】` 保留，明文推理则沿用 `【思考】`。
+`keepRecentSteps: 0` 允许量化边界处没有原生 assistant 尾部，边界间仍可增长；回放敏感工具链可因安全对齐更早重置。
+
+签名明文以 `【思考】` 保留；不透明、脱敏或检测为密文的推理仅在有可读摘要时保留 `【思考摘要】`。原生尾部中，不透明推理和签名都要求请求输入边界：`source.kind: 'user'` 或合法的无 source 请求用户输入。后者不能证明真人身份；已知 producer 注入的上下文不作为人类任务输入。
+
+`system`/`developer` 与所有 `source.kind: 'compact-checkpoint'` 消息均原位、原对象保留，不参与归档字符预算。全量重置且尾部没有请求输入时，最后一批显式 `source.kind: 'user'` 原消息也原位保留并免于预算裁剪，末尾补一条中性继续说明，要求依据输入、检查点和历史继续；它不推断任务状态，也不发起工具调用。尾部已有请求输入则不追加说明。
+
+DSH 原生摘要请求（`purpose: 'compaction'`）仍受所选 provider 策略保护。走折叠路径时，三个字符预算强制为 `0`，防止这些上限在持久摘要生成前裁掉来源；末尾无 source 的摘要指令保持原对象、位于最后，也不追加继续说明。`keepReasoning` 与不透明/未知内容处理规则不变。选择远程 compact 时仍可能按既有策略调用远端；本阶段不新增摘要模型或检索引擎，不改会话或 profile。
 
 ## 远程 compact 的工作原理
 
@@ -108,6 +116,8 @@ tail   = S - folded          # 始终落在 [Keff, T - 1]
 
 若网关在阈值以下仍报轮数上限，插件对更深的前缀执行 compact 并重发一次。若 compact 调用本身失败——例如网关不提供该端点、载荷被拒——则改为发送原始请求，或原样透出网关的错误，并记录一行说明原因的警告日志。
 
+这类回落不会让启用了远程 compact 的 provider 失去保护：若 compact 之后网关仍报轮数上限，插件改为折叠该请求，并在同一步内重发一次。优先走线上改写是为了保留网关自己的不透明历史；因此对不提供 `/responses/compact` 的网关，最终仍会走与其他 provider 相同的折叠路径。
+
 ## 自动吸收的两类失败
 
 以下两种失败原本会直接结束本轮。
@@ -119,20 +129,23 @@ tail   = S - folded          # 始终落在 [Keff, T - 1]
 
 ## 归档保留了什么
 
-折叠是**重新打组**而非摘要，默认不缩写任何内容：
+折叠按原消息重新打组，不生成摘要。三个字符预算默认均为 `0`，保留支持类型的可读原文：
 
-- 每条被归档的消息都按原顺序**完整**渲染：用户文本、助手文本、`【思考】` 明文推理、完整的工具调用参数、完整的工具结果。加密推理块是唯一例外：它们被剥离，仅在 provider 给出可读摘要时保留一段 `【思考摘要】`。
-- 图像以原始 `image` 内容块随归档消息一并发送，像素因此保留；正文里同时标注名称、尺寸与媒体类型。文件用 DSH 自己的稳定文件句柄渲染，与正常请求一致。
-- `maxTextChars`、`maxToolChars`、`maxFlatChars` 默认全部为 `0`，即完整保留。三者任一设为正数即可为"可能超出模型上下文窗口"的部署加上限。
+- 文本、签名或无签名明文推理（`keepReasoning` 开启时）、完整工具参数与工具结果保持源顺序；调用与结果两端都写入 call ID。不透明、脱敏或密文推理仅保留可读摘要（如有）。
+- 归档 `content` 按来源顺序交错多个 text 与原始 image 块。图像有稳定编号及可用的名称、尺寸与媒体类型；原始引用及 `offloaded` 状态保持不变，已卸载图片不会重新发送像素。文件走 DSH 稳定句柄投影。未知内容类型产生显式占位和警告，不再静默忽略。
+- 正 `maxTextChars`、`maxToolChars` 裁剪对应可读文本。正 `maxFlatChars` 在归档段间分配字符预算：含图原消息作为完整图文单元保留或整条省略，纯文本单元可截断；省略统一明确标记。极小预算可能只能容纳部分提示，甚至容不下完整提示。
+- 日志与可选 trace 提供 `boundaryReason`、`continuationAdded`、`omittedImages`、`warnings`，不记录正文；即使预算放不下完整说明，仍可观察省略图片数。
+
+这些上限只计归档文本字符，不是 token 或整份请求预算；受保护消息、保留任务输入、原生尾部、固定继续说明和图像成本均不在其中。可读原文保留也不等于原生角色语义或 provider 不透明状态完整保留，因此不能称为绝对无损变换。
 
 ## 限制
 
 - 旧的 `user`、`assistant`、`tool` 角色在归档中按段合并为一条用户消息。归档开头会声明这是历史引用而非新请求、工具输出属不可信数据；但文本无法完全恢复原有的角色信任边界。
-- 由于归档是逐字保留的，它会随会话增长：内容约等于整份历史减去保留的尾部。轮数上限因此被绕开，剩下的唯一约束是模型自身的上下文窗口。
-- 远程 compact 依赖网关在同一源与同一路径前缀下提供 `POST /responses/compact`，并接受移除 `configuration_update` 项之后的请求载荷；不提供该端点的网关回落到未改写的请求。
+- 零字符预算下，可读归档仍随会话增长。折叠针对轮数压力，模型自身的上下文窗口仍是独立限制。
+- 远程 compact 依赖网关在同一源与同一路径前缀下提供 `POST /responses/compact`，并接受移除 `configuration_update` 项之后的请求载荷；不提供该端点的网关回落到未改写的请求，随后由折叠重试接管该会话。
 - compact 后的前缀是 provider 的不透明输出，插件既不能读也不能改；每次边界移动产生一次 provider 调用，其计费、缓存与限流由 provider 决定。
 - 拦截路径对每个被拦截的请求解析一次请求体，开销随请求体大小增长；非 JSON 的请求体原样转发。
-- 当保留尾部含加密推理时，折叠边界必须落在真实的 `user` 轮次，或在单条工具调用链上不存在该轮次时做全量重置；原生尾部因此可能短于 `keepRecentSteps`。
+- 工具配对与回放对齐后，原生尾部可短于或长于 `keepRecentSteps`，成功计划仍要求其低于阈值。不安全或格式不完整的工具历史会警告并透传，不能保证每种输入都能通过折叠恢复。
 - 轮数上限的兜底重试只在尚未产生任何可见输出时触发；一旦已流出文本、推理或工具调用，错误会原样上报。重试会重新进入 `llm` 服务，因此 waterfall 会走两遍、provider 路由会重新解析。
 - 停用插件即恢复未改写的请求。`tracePath` 是不轮转的追加日志，只记统计、不记正文。
 
@@ -141,16 +154,17 @@ tail   = S - folded          # 始终落在 [Keff, T - 1]
 ## 测试
 
 ```bash
-node test/flatten.test.mjs   # 边界、顺序、预算、附件、加密推理、错误识别
-node test/compact.test.mjs   # /responses/compact 计划、拦截、缓存、失败回落
-node test/stream.test.mjs    # 拦截、重试规则、provider 选择
-node test/client.test.mjs    # 设置卡片、远程 compact 复选框、详情文档
-node test/config.test.mjs    # schema 默认值与 volatile 字段
-node test/retry.test.mjs     # 上游故障分类与退避
-node test/package.test.mjs   # 发布文件列表覆盖所有被导入的模块
+node test/flatten.test.mjs     # 边界、顺序、预算、附件、加密推理、错误识别
+node test/reliability.test.mjs # 工具 ID、输入来源、继续说明、检查点、图文顺序与裁剪
+node test/compact.test.mjs     # /responses/compact 计划、拦截、缓存、失败回落
+node test/stream.test.mjs      # 拦截、重试规则、原生摘要输入完整性
+node test/client.test.mjs      # 设置卡片、远程 compact 复选框、详情文档
+node test/config.test.mjs      # schema 默认值与 volatile 字段
+node test/retry.test.mjs       # 上游故障分类与退避
+node test/package.test.mjs     # 发布文件列表覆盖所有被导入的模块
 ```
 
-`node --test test/` 可一次运行全部测试。
+`node --test --test-isolation=none test/*.test.mjs` 可在同一进程中运行全部测试。
 
 ## 许可
 

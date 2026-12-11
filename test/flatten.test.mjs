@@ -136,12 +136,12 @@ test('carries historical images as native content blocks', () => {
 
 test('keeps the folded prefix byte-identical until the boundary moves', () => {
   const text = (steps) => planFlatten({ ...config, maxFlatChars: 0 }, transcript(steps)).messages[1].content[0].text
-  // steps 12..15 all sit on the same boundary (folded 7), so the fold text only grows.
+  // Steps 12..15 all sit on the same boundary (folded 7): the archive is identical.
   const a = text(12)
   const b = text(13)
   const c = text(15)
-  assert.ok(b.startsWith(a), 'the next step extends the previous fold text')
-  assert.ok(c.startsWith(b), 'and keeps extending while the boundary holds')
+  assert.equal(b, a, 'the next step keeps the archive byte-identical')
+  assert.equal(c, b, 'the archive stays identical while the boundary holds')
   // At step 17 reach = 14 hits the next boundary (folded 14) and the block jumps.
   const jumped = planFlatten({ ...config, maxFlatChars: 0 }, transcript(17))
   assert.equal(jumped.foldedSteps, 14)
@@ -197,7 +197,10 @@ test('keeps archive text within maxFlatChars and preserves the recent end under 
     { role: 'user', content: [{ type: 'text', text: 'OLDEST USER' }] },
   ]
   for (let step = 1; step <= 6; step += 1) {
-    messages.push({ role: 'assistant', content: [{ type: 'text', text: `assistant ${step}` }] })
+    messages.push({ role: 'assistant', content: [
+      { type: 'text', text: `assistant ${step}` },
+      { type: 'tool-call', id: `result-${step}`, name: 'read', arguments: '{}' },
+    ] })
     messages.push({
       role: 'tool',
       toolCallId: `result-${step}`,
@@ -245,7 +248,7 @@ test('renders reusable file handles and keeps image metadata with its block', ()
     { role: 'assistant', content: [{ type: 'text', text: 'answer 2' }] },
     { role: 'user', content: [{ type: 'text', text: 'CURRENT' }] },
   ]
-  const plan = planFlatten({ ...lossless, flattenAtSteps: 2, keepRecentSteps: 1 }, messages, {
+  const plan = planFlatten({ ...lossless, flattenAtSteps: 2, keepRecentSteps: 0 }, messages, {
     fileRequestText: (ref) => `[stable file handle: ${ref.name}]`,
   })
   assert.notEqual(plan, null)
