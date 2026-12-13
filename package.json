@@ -1,6 +1,6 @@
 {
   "name": "@local/dsh-turn-limit-flatten",
-  "version": "0.10.0",
+  "version": "0.11.0",
   "private": true,
   "type": "module",
   "description": "DeepSeek Harness plugin that compacts or folds older conversation turns so provider gateways with a per-conversation model-turn cap keep working.",
@@ -28,7 +28,7 @@
     "test"
   ],
   "engines": {
-    "dsh": "^0.2.2-rc.5"
+    "dsh": "^0.3.0-rc.1"
   },
   "peerDependencies": {
     "@deepseek-ai/schemastery": "^3.19.0"

@@ -30,12 +30,12 @@ preserve opaque reasoning as readable text.
 
 ## Install
 
-Requires DSH `^0.2.2-rc.5`.
+Requires DSH `^0.3.0-rc.1`.
 
 From a local checkout: **Plugins** → **Add plugin**, or `plugin_manager`
 `install_bundle` with the package directory.
 
-From Git: install the spec `github:LandmineHQ/dsh-turn-limit-flatten-plugin#v0.10.0`.
+From Git: install the spec `github:LandmineHQ/dsh-turn-limit-flatten-plugin#v0.11.0`.
 
 ## Configure
 

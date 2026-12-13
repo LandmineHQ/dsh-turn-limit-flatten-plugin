@@ -16,11 +16,11 @@
 
 ## 安装
 
-要求 DSH `^0.2.2-rc.5`。
+要求 DSH `^0.3.0-rc.1`。
 
 本地目录：在 **Plugins** → **Add plugin** 中选择该目录，或用 `plugin_manager` 的 `install_bundle` 指定包路径。
 
-从 Git 安装：使用规格 `github:LandmineHQ/dsh-turn-limit-flatten-plugin#v0.10.0`。
+从 Git 安装：使用规格 `github:LandmineHQ/dsh-turn-limit-flatten-plugin#v0.11.0`。
 
 ## 配置
 
