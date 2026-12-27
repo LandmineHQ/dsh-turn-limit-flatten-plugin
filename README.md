@@ -30,12 +30,12 @@ preserve opaque reasoning as readable text.
 
 ## Install
 
-Requires DSH `^0.3.0-rc.1`.
+Requires DSH `^0.4.0-rc.1`.
 
 From a local checkout: **Plugins** → **Add plugin**, or `plugin_manager`
 `install_bundle` with the package directory.
 
-From Git: install the spec `github:LandmineHQ/dsh-turn-limit-flatten-plugin#v0.11.0`.
+From Git: install the spec `github:LandmineHQ/dsh-turn-limit-flatten-plugin#v0.12.0`.
 
 ## Configure
 
@@ -217,8 +217,10 @@ Two failures would otherwise end the turn.
   `PI_AI_ERROR` carrying gateway text such as `upstream_error: Upstream request
   failed` or `upstream_stream_read_error: Upstream response stream was interrupted`,
   and that code aborts the turn. For a selected provider the plugin answers the
-  loop's `agent/request-error` waterfall with `{ kind: 'retry' }`, so the loop
-  re-runs the step with a **fresh attempt** after an exponential backoff
+  loop's `agent/request-finish` waterfall with `{ kind: 'retry' }` when the
+  attempt finished with `reason.kind` `error` or `aborted` and its
+  `reason.failure` is a transient upstream error, so the loop re-runs the step
+  with a **fresh attempt** after an exponential backoff
   (`upstreamRetries`, default 3). A fresh attempt is what keeps this safe: replaying
   inside the stream would reuse block indices the failed attempt already closed.
 

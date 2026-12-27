@@ -157,7 +157,7 @@ test('does not retry once visible content was delivered', async () => {
 
 test('leaves an upstream failure to the loop instead of replaying inside the attempt', async () => {  // A replay here would reuse the failed attempt's block indices; the assembler
   // ignores deltas for a closed index, so the answer could vanish. The loop's
-  // agent/request-error waterfall restarts the step with a fresh attempt instead.
+  // agent/request-finish waterfall restarts the step with a fresh attempt instead.
   const fake = host()
   const failure = { code: 'PI_AI_ERROR', message: 'upstream_error: Upstream request failed' }
   const scripted = [

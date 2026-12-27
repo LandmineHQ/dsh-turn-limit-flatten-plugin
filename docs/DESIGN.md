@@ -282,13 +282,15 @@ allowed. An unsafe plan returns `null` with a warning and leaves the failure int
 `upstream_stream_read_error: Upstream response stream was interrupted`. That code is
 outside the retry set, so the turn dies.
 
-Recovery hooks **`agent/request-error`**, not the stream. The loop dispatches that
-waterfall after a failed attempt, and a listener returning `{ kind: 'retry' }` makes it
-re-run the step with a **fresh attempt** — fresh block indices and a fresh assistant
-accumulator. That matters: `BlockAssembler` accumulates by `index`, `block-start` on an
-existing index is a no-op, and deltas after `block-end` are dropped, so replaying inside
-`llm/stream` could silently discard the retried answer or fold it into the failed
-attempt's block. The built-in `dsh-llm-retry` recovers through the same event.
+Recovery hooks **`agent/request-finish`**, not the stream. The loop dispatches that
+waterfall after every finished attempt; a failed attempt carries `reason.kind`
+`error` or `aborted` with the failure at `reason.failure`, and a listener returning
+`{ kind: 'retry' }` makes the loop re-run the step with a **fresh attempt** — fresh
+block indices and a fresh assistant accumulator. That matters: `BlockAssembler`
+accumulates by `index`, `block-start` on an existing index is a no-op, and deltas
+after `block-end` are dropped, so replaying inside `llm/stream` could silently
+discard the retried answer or fold it into the failed attempt's block. The built-in
+`dsh-llm-retry` recovers through the same event.
 
 For a selected provider the plugin recognises those failures and returns
 `{ kind: 'retry' }` after an exponential backoff: `upstreamRetryDelayMs` (1000 ms)
@@ -375,7 +377,7 @@ shows a picture instead of expanding the long README:
   strings are short-lived. The remote-compact path adds two bounded process-wide
   caches — an LRU of at most 64 compacted prefixes, and an in-flight map that holds
   only the calls it currently deduplicates.
-- The `llm/stream` and `agent/request-error` listeners are owned by the plugin context
+- The `llm/stream` and `agent/request-finish` listeners are owned by the plugin context
   and released on unload; the `fetch` wrapper lives in a `ctx.effect` and restores the
   previous function on dispose.
 - The wrapper costs one `AsyncLocalStorage` lookup per call and parses the body once

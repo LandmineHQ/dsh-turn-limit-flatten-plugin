@@ -236,13 +236,14 @@ export function apply(ctx, config) {
     { global: true },
   )
   // Transient upstream failures are recovered here, not inside the stream: the loop
-  // restarts the step with a fresh attempt, which is the only retry that cannot
-  // collide with the failed attempt's block indices.
+  // dispatches `agent/request-finish` after every attempt and, on `{ kind: 'retry' }`,
+  // restarts the step with a fresh attempt — the only retry that cannot collide with
+  // the failed attempt's block indices.
   const recoverUpstream = createUpstreamRecovery({
     readSettings: () => readSettings(config),
     logger: ctx.logger,
   })
-  ctx.on('agent/request-error', (payload, next) => recoverUpstream(payload, next))
+  ctx.on('agent/request-finish', (payload, next) => recoverUpstream(payload, next))
   ctx.inject(['connection'], (scope) => {
     scope.effect(
       () =>

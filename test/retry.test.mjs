@@ -35,14 +35,14 @@ function recovery(overrides = {}) {
   return { recover, delays, lines }
 }
 
-/** A payload shaped like the loop's agent/request-error dispatch. */
+/** A payload shaped like the loop's agent/request-finish dispatch for a failed attempt. */
 function payload(overrides = {}) {
   return {
     agent: { id: 'session-test' },
     turn: 1,
     step: 1,
-    provider: 'chosen',
-    failure: upstreamError,
+    config: { provider: 'chosen' },
+    reason: { kind: 'error', failure: upstreamError },
     signal: { aborted: false, addEventListener() {}, removeEventListener() {} },
     ...overrides,
   }
@@ -82,9 +82,9 @@ test('retries an upstream failure for a selected provider', async () => {
 
 test('delegates for an unselected provider, a disabled row, and a request defect', async () => {
   for (const [label, overrides, current] of [
-    ['unselected provider', {}, payload({ provider: 'other' })],
+    ['unselected provider', {}, payload({ config: { provider: 'other' } })],
     ['disabled', { retryUpstreamErrors: false }, payload()],
-    ['defect', {}, payload({ failure: { code: 'PI_AI_ERROR', message: 'malformed tool arguments' } })],
+    ['defect', {}, payload({ reason: { kind: 'error', failure: { code: 'PI_AI_ERROR', message: 'malformed tool arguments' } } })],
     ['no selection', { providers: [] }, payload()],
   ]) {
     const { recover } = recovery(overrides)
@@ -92,6 +92,24 @@ test('delegates for an unselected provider, a disabled row, and a request defect
     assert.equal(await recover(current, next), undefined, label)
     assert.equal(calls.count, 1, `${label} delegates`)
   }
+})
+
+test('delegates a successful attempt instead of retrying it', async () => {
+  for (const kind of ['stop', 'tool-calls', 'max-tokens']) {
+    const { recover, delays } = recovery()
+    const { next, calls } = delegating()
+    assert.equal(await recover(payload({ reason: { kind } }), next), undefined, `${kind} delegates`)
+    assert.equal(calls.count, 1, `${kind} delegates`)
+    assert.equal(delays.length, 0, `${kind} neither waits nor retries`)
+  }
+})
+
+test('retries an aborted attempt whose failure is a transient upstream error', async () => {
+  const { recover, delays } = recovery()
+  const { next, calls } = delegating()
+  assert.deepEqual(await recover(payload({ reason: { kind: 'aborted', failure: streamReadError } }), next), { kind: 'retry' })
+  assert.equal(calls.count, 0, 'owning recovery skips the downstream decision')
+  assert.equal(delays.length, 1, 'the retry waits one backoff first')
 })
 
 test('honours the retry budget per step and resets for the next one', async () => {

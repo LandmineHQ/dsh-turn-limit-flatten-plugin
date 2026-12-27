@@ -7,13 +7,14 @@
  * plugin covers (`TRANSPORT`, `SERVER`, `TIMEOUT`, `RATE_LIMIT`, `EMPTY_RESPONSE`),
  * so one flaky response ends the turn.
  *
- * Recovery belongs on `agent/request-error`, not on the stream: the agent loop
- * dispatches it after a failed attempt and, when a listener returns
- * `{ kind: 'retry' }`, re-runs the step with a **fresh attempt** — fresh block
- * indices and a fresh assistant accumulator. Replaying inside `llm/stream`
- * instead would reuse the attempt's block indices, and the assembler ignores
- * deltas for an index it already closed, so a replayed answer could be silently
- * dropped or folded into the previous block.
+ * Recovery belongs on `agent/request-finish`, not on the stream: the agent loop
+ * dispatches it after every finished attempt — the failed ones carry
+ * `reason.kind` `error` or `aborted` with the failure at `reason.failure` — and
+ * the loop re-runs the step with a **fresh attempt** when a listener returns
+ * `{ kind: 'retry' }` — fresh block indices and a fresh assistant accumulator.
+ * Replaying inside `llm/stream` instead would reuse the attempt's block indices,
+ * and the assembler ignores deltas for an index it already closed, so a replayed
+ * answer could be silently dropped or folded into the previous block.
  *
  * This module stays free of Harness imports so the decision can be tested with a
  * fake clock and a fake next().
@@ -121,10 +122,12 @@ export function wait(ms, signal) {
 }
 
 /**
- * Build the `agent/request-error` listener.
+ * Build the `agent/request-finish` listener.
  *
- * Each (session, turn, step) gets its own budget, so one flaky step cannot starve
- * later ones; the budget map is capped to keep a long-lived process bounded.
+ * Only a failed attempt (`reason.kind` `error` or `aborted`) is considered; every
+ * other finish reason delegates to the next listener. Each (session, turn, step)
+ * gets its own budget, so one flaky step cannot starve later ones; the budget map
+ * is capped to keep a long-lived process bounded.
  *
  * @param options - collaborators.
  * @param options.readSettings - returns the row's live settings for this attempt.
@@ -158,25 +161,29 @@ export function createUpstreamRecovery(options) {
     try {
       const settings = readSettings()
       if (settings.enabled === false || settings.retryUpstreamErrors === false) return next()
-      if (!appliesToProvider(settings, payload?.provider)) return next()
+      const reason = payload?.reason
+      if (reason?.kind !== 'error' && reason?.kind !== 'aborted') return next()
+      const provider = payload?.config?.provider
+      if (!appliesToProvider(settings, provider)) return next()
       if (payload?.signal?.aborted) return next()
-      if (!isUpstreamFailure(payload?.failure)) return next()
+      const failure = reason.failure
+      if (!isUpstreamFailure(failure)) return next()
 
       const key = `${payload?.agent?.id ?? 'unknown'}:${payload?.turn}:${payload?.step}`
       const retries = Math.max(0, Math.trunc(settings.upstreamRetries ?? 3))
       const slot = take(key, retries)
       if (slot === undefined) {
         logger.warn(
-          `turn-limit-flatten: ${payload.provider} upstream failure persisted after ${retries} ` +
-            `retries; letting the turn fail (${payload.failure.code}: ${String(payload.failure.message ?? '').slice(0, 120)})`,
+          `turn-limit-flatten: ${provider} upstream failure persisted after ${retries} ` +
+            `retries; letting the turn fail (${failure.code}: ${String(failure.message ?? '').slice(0, 120)})`,
         )
         return next()
       }
 
       const delayMs = backoff(settings, slot.used, random)
       logger.warn(
-        `turn-limit-flatten: ${payload.provider} upstream failure (${payload.failure.code}: ` +
-          `${String(payload.failure.message ?? '').slice(0, 120)}); retry ${slot.attempt}/${retries} in ${delayMs}ms`,
+        `turn-limit-flatten: ${provider} upstream failure (${failure.code}: ` +
+          `${String(failure.message ?? '').slice(0, 120)}); retry ${slot.attempt}/${retries} in ${delayMs}ms`,
       )
       await delay(delayMs, payload.signal)
       if (payload.signal?.aborted) return next()

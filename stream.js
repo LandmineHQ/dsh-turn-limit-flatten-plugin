@@ -3,7 +3,7 @@
  * configured boundary, and recover the gateway's per-conversation turn cap.
  *
  * Transient upstream failures are NOT handled here: the agent loop gives every
- * `agent/request-error` listener the chance to restart the step with a fresh
+ * `agent/request-finish` listener the chance to restart the step with a fresh
  * attempt, which is the only way to retry after content has streamed without
  * reusing the failed attempt's block indices. See `retry.js`.
  *
